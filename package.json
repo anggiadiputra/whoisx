@@ -13,7 +13,9 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload"
+    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
+    "db:migrate:diurusin": "wrangler d1 migrations apply DB --remote --env diurusin",
+    "deploy:diurusin": "opennextjs-cloudflare build && opennextjs-cloudflare deploy --env diurusin"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

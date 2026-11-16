@@ -166,6 +166,16 @@ npm run db:migrate:remote
 npm run deploy
 ```
 
+A second, separate deployment (its own Worker and empty D1 database on another Cloudflare account) is defined
+under `env.diurusin` in `wrangler.jsonc`:
+
+```bash
+npm run db:migrate:diurusin   # apply new migrations to that database
+npm run deploy:diurusin       # build and deploy that Worker
+```
+
+Commands that target it take `--env diurusin`, e.g. `npx wrangler d1 execute DB --remote --env diurusin --command "..."`.
+
 Before the first deploy:
 1. Set `NEXTAUTH_URL` in `wrangler.jsonc` (`vars`) to the Worker URL or your custom domain.
 2. Add the `NEXTAUTH_SECRET` secret (dashboard → Settings → Variables and Secrets, or `npx wrangler secret put NEXTAUTH_SECRET`).

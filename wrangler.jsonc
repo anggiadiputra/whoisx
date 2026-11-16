@@ -1,6 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "assetdev",
+  // NAON LABS. The Diurusin ID deployment lives under "env.diurusin" below
+  "account_id": "7f5c79c19bc6cb7cbda4500d1e5b615e",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-10-20",
   // nodejs_compat is required by OpenNext; global_fetch_strictly_public lets the app call RDAP servers
@@ -30,5 +32,32 @@
   },
   "observability": {
     "enabled": true
+  },
+  "env": {
+    // Separate deployment on the Diurusin ID account, with its own empty database.
+    // Deploy with `npm run deploy:diurusin`; migrate with `npm run db:migrate:diurusin`
+    "diurusin": {
+      "name": "whoisx",
+      "account_id": "f89e1d997298a608613788b3a335010b",
+      "services": [
+        {
+          // Must match "name" above
+          "binding": "WORKER_SELF_REFERENCE",
+          "service": "whoisx"
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "whoisx",
+          "database_id": "ecf638c3-2d36-421a-9a67-db012a8c5e8e",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vars": {
+        // Replace with the custom domain once it is attached to the Worker
+        "NEXTAUTH_URL": "https://whoisx.anggiadiputra.workers.dev"
+      }
+    }
   }
 }
