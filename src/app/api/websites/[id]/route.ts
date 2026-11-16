@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { WebsiteStatus } from '@prisma/client'
 import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
 import { normalizeSubdomain, websiteAddress } from '@/lib/subdomain'
+import { websiteInclude, resolveServerId } from '@/lib/website-server'
 
 // GET /api/websites/[id] - Get website by ID
 export async function GET(
@@ -22,16 +23,7 @@ export async function GET(
 
     const website = await prisma.website.findUnique({
       where: { id },
-      include: {
-        domain: {
-          select: {
-            id: true,
-            domain: true,
-            expiryDate: true,
-            status: true
-          }
-        }
-      }
+      include: websiteInclude
     })
 
     if (!website) {
@@ -124,6 +116,11 @@ export async function PUT(
       )
     }
 
+    const serverId = await resolveServerId(body.serverId)
+    if (!serverId.ok) {
+      return NextResponse.json({ error: serverId.error }, { status: serverId.status })
+    }
+
     // Update website
     const updatedWebsite = await prisma.website.update({
       where: { id },
@@ -137,18 +134,11 @@ export async function PUT(
         description: body.description?.trim() || existingWebsite.description,
         notes: body.notes?.trim() || existingWebsite.notes,
         status: body.status || existingWebsite.status,
-        isLive: body.isLive !== undefined ? body.isLive : existingWebsite.isLive
+        isLive: body.isLive !== undefined ? body.isLive : existingWebsite.isLive,
+        // Omitted keeps the current server; "" or null makes it follow the domain again
+        ...(serverId.value !== undefined && { serverId: serverId.value })
       },
-      include: {
-        domain: {
-          select: {
-            id: true,
-            domain: true,
-            expiryDate: true,
-            status: true
-          }
-        }
-      }
+      include: websiteInclude
     })
 
     // console.log('✅ Website updated successfully:', updatedWebsite.siteName)

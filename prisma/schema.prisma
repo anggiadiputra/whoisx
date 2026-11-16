@@ -193,6 +193,7 @@ model Server {
 
   // Relations
   domains       Domain[]     // One server can have many domains
+  websites      Website[]    // Websites placed on this server directly (not via their domain)
 
   @@map("servers")
 }
@@ -222,10 +223,15 @@ model Website {
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
   
+  // Hosting: NULL follows the domain's server; set it when this site runs somewhere else
+  serverId    String?     @map("server_id")
+
   // Relations
   domain      Domain      @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  server      Server?     @relation(fields: [serverId], references: [id], onDelete: SetNull)
 
   @@unique([domainId, subdomain])
+  @@index([serverId])
   @@map("websites")
 }
 

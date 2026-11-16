@@ -5,6 +5,7 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { SubdomainField } from '@/components/subdomain-field'
 import { DomainCombobox } from '@/components/domain-combobox'
+import { SearchCombobox, type ComboboxOption } from '@/components/search-combobox'
 import { websiteAddress } from '@/lib/subdomain'
 import { useToast } from '@/hooks/use-toast'
 import { useApiQuery, useRefreshApiData } from '@/hooks/use-api-query'
@@ -18,6 +19,9 @@ import { StatusPill, toneFromBgClass } from '@/components/status-pill'
 import { formatIndonesianDate } from '@/lib/utils'
 import { 
   Globe,
+  Server,
+  Cloud,
+  Link2,
   Plus,
   Search,
   Filter,
@@ -71,11 +75,20 @@ import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 
 // Types
+interface ServerSummary {
+  id: string
+  serverName: string
+  serverType: 'HOSTING' | 'VPS'
+  provider: string
+  ipAddress?: string | null
+}
+
 interface Domain {
   id: string
   domain: string
   expiryDate?: string
   status: string
+  server?: ServerSummary | null
 }
 
 interface Website {
@@ -93,6 +106,33 @@ interface Website {
   createdAt: string
   updatedAt: string
   domain: Domain
+  serverId?: string | null
+  server?: ServerSummary | null
+}
+
+/** Where a site runs: its own server, else its domain's server */
+function hostingOf(website: Website): { server: ServerSummary | null; inherited: boolean } {
+  if (website.server) return { server: website.server, inherited: false }
+  return { server: website.domain?.server ?? null, inherited: true }
+}
+
+const serverTypeLabel = (type: ServerSummary['serverType']) => (type === 'VPS' ? 'VPS' : 'Hosting')
+
+function ServerLine({ website }: { website: Website }) {
+  const { server, inherited } = hostingOf(website)
+  if (!server) return <span className="text-sm text-muted">Belum ada server</span>
+  const Icon = server.serverType === 'VPS' ? Server : Cloud
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center gap-1.5 text-sm text-ink">
+        <Icon className="size-3.5 shrink-0 text-violet" />
+        <span className="truncate">{server.serverName}</span>
+      </div>
+      <div className="text-xs text-muted">
+        {serverTypeLabel(server.serverType)}{inherited && ' · ikut domain'}
+      </div>
+    </div>
+  )
 }
 
 interface WebsiteStats {
@@ -110,6 +150,8 @@ interface NewWebsite {
   siteName: string
   domainId: string
   subdomain: string
+  /** "" follows the domain's server */
+  serverId: string
   username: string
   password: string
   cms: string
@@ -154,6 +196,7 @@ export default function WebsitesPage() {
   // Domain selection states
   const [availableDomains, setAvailableDomains] = useState<Domain[]>([])
   const [loadingDomains, setLoadingDomains] = useState(false)
+  const [availableServers, setAvailableServers] = useState<ServerSummary[]>([])
 
   // Add Website Modal State
   const [showAddModal, setShowAddModal] = useState(false)
@@ -162,6 +205,7 @@ export default function WebsitesPage() {
     siteName: '',
     domainId: '',
     subdomain: '',
+    serverId: '',
     username: '',
     password: '',
     cms: 'none',
@@ -179,6 +223,7 @@ export default function WebsitesPage() {
     siteName: '',
     domainId: '',
     subdomain: '',
+    serverId: '',
     username: '',
     password: '',
     cms: 'none',
@@ -226,7 +271,8 @@ export default function WebsitesPage() {
           id: domain.id,
           domain: domain.domain,
           expiryDate: domain.expiryDate,
-          status: domain.status
+          status: domain.status,
+          server: domain.server ?? null
         })))
       }
     } catch (error) {
@@ -240,12 +286,58 @@ export default function WebsitesPage() {
     }
   }, [toast])
 
+  // Servers a website can be placed on
+  const fetchAvailableServers = useCallback(async () => {
+    try {
+      const response = await fetch('/api/servers', { credentials: 'include' })
+      if (!response.ok) throw new Error('Failed to fetch servers')
+      const data = await response.json()
+      if (data.success) {
+        setAvailableServers(data.servers.map((server: ServerSummary) => ({
+          id: server.id,
+          serverName: server.serverName,
+          serverType: server.serverType,
+          provider: server.provider,
+          ipAddress: server.ipAddress
+        })))
+      }
+    } catch (error) {
+      console.error('Error fetching servers:', error)
+      toast({
+        title: "Gagal",
+        description: "Daftar server nggak bisa dimuat. Coba lagi, ya.",
+      })
+    }
+  }, [toast])
+
   // Initial data fetch
   useEffect(() => {
     if (session) {
       fetchAvailableDomains()
+      fetchAvailableServers()
     }
-  }, [session, fetchAvailableDomains])
+  }, [session, fetchAvailableDomains, fetchAvailableServers])
+
+  // Server picker: "follow the domain" first, then every server
+  const serverOptionsFor = (domainId: string): ComboboxOption[] => {
+    const domainServer = availableDomains.find(d => d.id === domainId)?.server
+    return [
+      {
+        id: '',
+        label: 'Ikut server domain',
+        hint: domainServer
+          ? `${domainServer.serverName} · ${serverTypeLabel(domainServer.serverType)}`
+          : domainId ? 'Domain ini belum dipasang ke server' : 'Pilih domain dulu',
+        icon: Link2
+      },
+      ...availableServers.map(server => ({
+        id: server.id,
+        label: server.serverName,
+        hint: [serverTypeLabel(server.serverType), server.provider, server.ipAddress].filter(Boolean).join(' · '),
+        icon: server.serverType === 'VPS' ? Server : Cloud
+      }))
+    ]
+  }
 
   // Get website status badge
   const getStatusBadge = (status: string) => {
@@ -300,6 +392,7 @@ export default function WebsitesPage() {
   // Handle show add website modal
   const handleShowAddModal = () => {
     fetchAvailableDomains()
+    fetchAvailableServers()
     setShowAddModal(true)
   }
 
@@ -355,6 +448,7 @@ export default function WebsitesPage() {
           siteName: '',
           domainId: '',
           subdomain: '',
+          serverId: '',
           username: '',
           password: '',
           cms: 'none',
@@ -391,6 +485,7 @@ export default function WebsitesPage() {
       siteName: website.siteName,
       domainId: website.domainId,
       subdomain: website.subdomain || '',
+      serverId: website.serverId || '',
       username: website.username || '',
       password: website.password || '',
       cms: website.cms || 'none',
@@ -400,6 +495,7 @@ export default function WebsitesPage() {
       isLive: website.isLive
     })
     fetchAvailableDomains()
+    fetchAvailableServers()
     setShowEditModal(true)
   }
 
@@ -418,6 +514,7 @@ export default function WebsitesPage() {
           siteName: editWebsite.siteName.trim(),
           domainId: editWebsite.domainId,
           subdomain: editWebsite.subdomain,
+          serverId: editWebsite.serverId,
           username: editWebsite.username.trim() || null,
           password: editWebsite.password.trim() || null,
           cms: editWebsite.cms === 'none' ? null : (editWebsite.cms.trim() || null),
@@ -445,6 +542,7 @@ export default function WebsitesPage() {
           siteName: '',
           domainId: '',
           subdomain: '',
+          serverId: '',
           username: '',
           password: '',
           cms: 'none',
@@ -563,7 +661,8 @@ export default function WebsitesPage() {
   const filteredWebsites = websites.filter(website => {
     const matchesSearch = website.siteName.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
                          websiteAddress(website.subdomain, website.domain.domain).includes(searchTerm.trim().toLowerCase()) ||
-                         (website.cms && website.cms.toLowerCase().includes(searchTerm.trim().toLowerCase()))
+                         (website.cms && website.cms.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                         (hostingOf(website).server?.serverName.toLowerCase().includes(searchTerm.trim().toLowerCase()) ?? false)
     
     const matchesFilter = filterStatus === 'all' || website.status === filterStatus
     
@@ -656,16 +755,18 @@ export default function WebsitesPage() {
                 <TableRow>
                   <TableHead>Nama situs</TableHead>
                   <TableHead>Domain</TableHead>
+                  <TableHead>Server</TableHead>
                   <TableHead>CMS</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Dibuat</TableHead>
+                  {/* Hidden on narrow desktops so the Server column fits without scrolling */}
+                  <TableHead className="hidden xl:table-cell">Dibuat</TableHead>
                   <TableHead className="text-right">Aksi</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {paginatedWebsites.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8">
+                    <TableCell colSpan={7} className="text-center py-8">
                       <div className="flex flex-col items-center justify-center text-muted">
                         <AppWindow className="w-12 h-12 mb-4 opacity-50" />
                         <p className="text-lg font-medium mb-2">Nggak ada website yang ditemukan</p>
@@ -698,6 +799,9 @@ export default function WebsitesPage() {
                           </div>
                         </TableCell>
                         <TableCell>
+                          <ServerLine website={website} />
+                        </TableCell>
+                        <TableCell>
                           {website.cms ? (
                             <Badge variant="outline" className="text-xs">
                               {website.cms}
@@ -713,7 +817,7 @@ export default function WebsitesPage() {
                             {website.isLive ? 'Online' : 'Offline'}
                           </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="hidden xl:table-cell">
                           <div className="text-sm text-muted">
                             {new Date(website.createdAt).toLocaleDateString('id-ID')}
                           </div>
@@ -790,6 +894,13 @@ export default function WebsitesPage() {
 
                     {/* Website Details */}
                     <div className="grid grid-cols-2 gap-3 text-sm [&>div]:min-w-0 [&>div]:break-words">
+                      <div className="col-span-2">
+                        <span className="text-muted">Server:</span>
+                        <div className="mt-1">
+                          <ServerLine website={website} />
+                        </div>
+                      </div>
+
                       <div>
                         <span className="text-muted">CMS:</span>
                         <div className="mt-1 font-medium">
@@ -914,6 +1025,20 @@ export default function WebsitesPage() {
                 onChange={(value) => setNewWebsite(prev => ({ ...prev, subdomain: value }))}
                 domain={availableDomains.find(d => d.id === newWebsite.domainId)?.domain}
               />
+            </div>
+
+            {/* Server: empty follows the domain's server */}
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor="serverId">Server (VPS atau Hosting)</Label>
+              <SearchCombobox
+                id="serverId"
+                options={serverOptionsFor(newWebsite.domainId)}
+                value={newWebsite.serverId}
+                onChange={(value) => setNewWebsite(prev => ({ ...prev, serverId: value }))}
+                searchPlaceholder="Cari server…"
+                emptyText="Server nggak ketemu."
+              />
+              <p className="text-sm text-muted">Pilih server lain kalau website ini nggak jalan di server domainnya.</p>
             </div>
 
             {/* Username */}
@@ -1085,6 +1210,20 @@ export default function WebsitesPage() {
               />
             </div>
 
+            {/* Server: empty follows the domain's server */}
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor="editServerId">Server (VPS atau Hosting)</Label>
+              <SearchCombobox
+                id="editServerId"
+                options={serverOptionsFor(editWebsite.domainId)}
+                value={editWebsite.serverId}
+                onChange={(value) => setEditWebsite(prev => ({ ...prev, serverId: value }))}
+                searchPlaceholder="Cari server…"
+                emptyText="Server nggak ketemu."
+              />
+              <p className="text-sm text-muted">Pilih server lain kalau website ini nggak jalan di server domainnya.</p>
+            </div>
+
             {/* Username */}
             <div className="space-y-2">
               <Label htmlFor="editUsername">Username</Label>
@@ -1235,6 +1374,13 @@ export default function WebsitesPage() {
                   <div className="flex items-center gap-2">
                     <Globe className="w-4 h-4 text-violet" />
                     <p className="text-sm font-mono">{websiteAddress(selectedWebsite.subdomain, selectedWebsite.domain.domain)}</p>
+                  </div>
+                </div>
+
+                <div>
+                  <Label className="text-sm font-medium text-muted">Server</Label>
+                  <div className="mt-1">
+                    <ServerLine website={selectedWebsite} />
                   </div>
                 </div>
 

@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { WebsiteStatus } from '@prisma/client'
 import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
 import { normalizeSubdomain, websiteAddress } from '@/lib/subdomain'
+import { websiteInclude, resolveServerId } from '@/lib/website-server'
 
 // GET /api/websites - List all websites with stats
 export async function GET(request: NextRequest) {
@@ -21,16 +22,7 @@ export async function GET(request: NextRequest) {
         { status: 'asc' },
         { siteName: 'asc' }
       ],
-      include: {
-        domain: {
-          select: {
-            id: true,
-            domain: true,
-            expiryDate: true,
-            status: true
-          }
-        }
-      }
+      include: websiteInclude
     })
 
     // Calculate statistics
@@ -122,6 +114,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const serverId = await resolveServerId(body.serverId)
+    if (!serverId.ok) {
+      return NextResponse.json({ error: serverId.error }, { status: serverId.status })
+    }
+
     // Create website
     const website = await prisma.website.create({
       data: {
@@ -134,18 +131,10 @@ export async function POST(request: NextRequest) {
         description: body.description?.trim() || null,
         notes: body.notes?.trim() || null,
         status: body.status || 'ACTIVE',
-        isLive: body.isLive !== undefined ? body.isLive : true
+        isLive: body.isLive !== undefined ? body.isLive : true,
+        serverId: serverId.value ?? null
       },
-      include: {
-        domain: {
-          select: {
-            id: true,
-            domain: true,
-            expiryDate: true,
-            status: true
-          }
-        }
-      }
+      include: websiteInclude
     })
 
     // console.log('✅ Website created successfully:', website.siteName)
