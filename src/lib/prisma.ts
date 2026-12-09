@@ -2,16 +2,20 @@ import { PrismaClient } from '@prisma/client'
 import { PrismaD1 } from '@prisma/adapter-d1'
 import { getCloudflareContext } from '@opennextjs/cloudflare'
 
-// One client per D1 binding object. On Workers and in `next dev`
-// (initOpenNextCloudflareForDev in next.config.ts) the binding comes from the Cloudflare context.
+// One client per REQUEST, keyed by the request's ExecutionContext (`ctx`).
+// A client shared across requests breaks on Workers: its first query starts promises inside
+// one request, and other requests that await them hang once that request ends ("Worker's code
+// had hung"). In `next dev` (initOpenNextCloudflareForDev in next.config.ts) the context
+// is simulated, which is fine for a single Node process.
 const clients = new WeakMap<object, PrismaClient>()
 
 function getClient(): PrismaClient {
-  const { env } = getCloudflareContext()
-  let client = clients.get(env.DB)
+  const { env, ctx } = getCloudflareContext()
+  const key = (ctx as object | undefined) ?? env
+  let client = clients.get(key)
   if (!client) {
     client = new PrismaClient({ adapter: new PrismaD1(env.DB) })
-    clients.set(env.DB, client)
+    clients.set(key, client)
   }
   return client
 }

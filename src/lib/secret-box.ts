@@ -8,23 +8,22 @@
 const PREFIX = 'enc:v1:'
 const INFO = 'whoisx:stored-credentials:v1'
 
-const keys = new Map<string, Promise<CryptoKey>>()
+// Derived keys are cached as finished CryptoKey values, never as pending promises:
+// on Workers a promise started in one request must not be awaited by another.
+const keys = new Map<string, CryptoKey>()
 
-function getKey(secret: string): Promise<CryptoKey> {
-  let key = keys.get(secret)
-  if (!key) {
-    key = (async () => {
-      const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'HKDF', false, ['deriveKey'])
-      return crypto.subtle.deriveKey(
-        { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(INFO) },
-        material,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-      )
-    })()
-    keys.set(secret, key)
-  }
+async function getKey(secret: string): Promise<CryptoKey> {
+  const cached = keys.get(secret)
+  if (cached) return cached
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'HKDF', false, ['deriveKey'])
+  const key = await crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(INFO) },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  )
+  keys.set(secret, key)
   return key
 }
 
