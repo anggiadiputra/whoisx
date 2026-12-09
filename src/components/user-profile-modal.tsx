@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import { format, formatDistanceToNow } from 'date-fns'
 import { id as localeId } from 'date-fns/locale'
@@ -67,7 +67,7 @@ export function UserProfileModal({ open, onOpenChange }: UserProfileModalProps) 
   const [errors, setErrors] = useState(EMPTY_ERRORS)
 
   // Fetch user profile
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
     if (!open) return
 
     setLoading(true)
@@ -102,11 +102,12 @@ export function UserProfileModal({ open, onOpenChange }: UserProfileModalProps) 
     } finally {
       setLoading(false)
     }
-  }
+  }, [open, toast])
 
+  // Reload every time the dialog opens
   useEffect(() => {
     fetchProfile()
-  }, [open])
+  }, [fetchProfile])
 
   const wantsPasswordChange = Boolean(formData.currentPassword || formData.newPassword || formData.confirmPassword)
   const isDirty = profile !== null && (

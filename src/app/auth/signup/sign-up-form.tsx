@@ -7,9 +7,8 @@ import { useAppName } from '@/components/app-name-provider'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
-import { AlertCircle, CheckCircle, Eye, EyeOff, Globe, UserPlus, Shield, ArrowRight, Loader2, Check, X, Gift, Receipt, Headphones, Undo2 } from 'lucide-react'
+import { AlertCircle, CheckCircle, Eye, EyeOff, Globe, UserPlus, ArrowRight, Loader2, Check, X, Gift, Receipt, Headphones, Undo2 } from 'lucide-react'
 
 export function SignUpForm() {
   const appName = useAppName()
@@ -116,8 +115,8 @@ export function SignUpForm() {
         router.push('/auth/signin?message=Account created successfully')
       }, 2000)
 
-    } catch (error: any) {
-      setError(error.message || 'Ada yang salah saat mendaftar. Coba lagi, ya.')
+    } catch (error) {
+      setError((error instanceof Error && error.message) || 'Ada yang salah saat mendaftar. Coba lagi, ya.')
     } finally {
       setLoading(false)
     }

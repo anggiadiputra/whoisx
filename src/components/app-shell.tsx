@@ -63,7 +63,8 @@ function Logo({ appName, className }: { appName: string; className: string }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { data: session } = useSession()
+  // required: when the session is revoked (account suspended or deleted), go to sign-in
+  const { data: session } = useSession({ required: true })
   const pathname = usePathname()
   const appName = useAppName()
   const [profileModalOpen, setProfileModalOpen] = useState(false)

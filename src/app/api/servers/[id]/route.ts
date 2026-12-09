@@ -2,8 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { presentCredentials } from '@/lib/credentials'
+import { encryptSecret } from '@/lib/secret-box'
+import { ActivityLogger } from '@/lib/activity-logger'
 import { ServerType, ServerStatus } from '@prisma/client'
-import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
+import { PRIVATE_CACHE_CONTROL, requireManager, requireAdmin } from '@/lib/permissions'
+import { daysUntil } from '@/lib/expiry'
 
 // GET /api/servers/[id] - Get server details
 export async function GET(
@@ -28,20 +32,12 @@ export async function GET(
     }
 
     // Calculate days to expiry
-    let daysToExpiry = null
-    if (server.expiryDate) {
-      const now = new Date()
-      const expiryDate = new Date(server.expiryDate)
-      const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-      const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-      const diffTime = expiryStartOfDay.getTime() - nowStartOfDay.getTime()
-      daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    }
+    const daysToExpiry = daysUntil(server.expiryDate)
 
     return NextResponse.json({
       success: true,
       server: {
-        ...withoutPassword(server, session.user.role),
+        ...(await presentCredentials(server, session.user.role)),
         daysToExpiry,
         uptimePercent: server.uptimePercent ? Number(server.uptimePercent) : null
       }
@@ -62,16 +58,10 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can update servers
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can update servers
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -105,16 +95,7 @@ export async function PUT(
     // Calculate days to expiry if expiry date is provided
     let daysToExpiry = existingServer.daysToExpiry
     if (body.expiryDate !== undefined) {
-      if (body.expiryDate) {
-        const now = new Date()
-        const expiryDate = new Date(body.expiryDate)
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        const diffTime = expiryStartOfDay.getTime() - nowStartOfDay.getTime()
-        daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-      } else {
-        daysToExpiry = null
-      }
+      daysToExpiry = daysUntil(body.expiryDate || null)
     }
 
     // Update server
@@ -130,7 +111,7 @@ export async function PUT(
         ...(body.expiryDate !== undefined && { expiryDate: body.expiryDate ? new Date(body.expiryDate) : null }),
         ...(daysToExpiry !== existingServer.daysToExpiry && { daysToExpiry }),
         ...(body.username !== undefined && { username: body.username?.trim() || null }),
-        ...(body.password !== undefined && { password: body.password?.trim() || null }),
+        ...(body.password !== undefined && { password: await encryptSecret(body.password?.trim()) }),
         ...(body.notes !== undefined && { notes: body.notes?.trim() || null }),
         ...(body.isMonitored !== undefined && { isMonitored: body.isMonitored }),
         ...(body.uptimePercent !== undefined && { uptimePercent: body.uptimePercent ? parseFloat(body.uptimePercent) : null }),
@@ -164,13 +145,13 @@ export async function PUT(
       }
     }
 
-
+    await ActivityLogger.serverUpdated(session.user.id, updatedServer.serverName, updatedServer.id)
 
     return NextResponse.json({
       success: true,
       message: 'Server diperbarui',
       server: {
-        ...updatedServer,
+        ...(await presentCredentials(updatedServer, session.user.role)),
         uptimePercent: updatedServer.uptimePercent ? Number(updatedServer.uptimePercent) : null
       }
     })
@@ -190,16 +171,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN can delete servers
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN') {
-      return NextResponse.json({ error: 'Cuma admin yang bisa menghapus server' }, { status: 403 })
+    // Only ADMIN can delete servers
+    const { session, error: authError } = await requireAdmin()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -217,8 +192,7 @@ export async function DELETE(
     await prisma.server.delete({
       where: { id }
     })
-
-
+    await ActivityLogger.serverDeleted(session.user.id, existingServer.serverName)
 
     return NextResponse.json({
       success: true,

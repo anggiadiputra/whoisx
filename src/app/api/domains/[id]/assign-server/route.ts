@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { ActivityLogger } from '@/lib/activity-logger'
+import { requireManager } from '@/lib/permissions'
 
 // POST /api/domains/[id]/assign-server - Assign domain to server
 export async function POST(
@@ -9,16 +9,10 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can assign domains
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can assign domains
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -71,6 +65,8 @@ export async function POST(
       }
     })
 
+    await ActivityLogger.domainUpdated(session.user.id, updatedDomain.domain, updatedDomain.id)
+
     return NextResponse.json({
       success: true,
       message: `Domain "${domain.domain}" dipasang ke server "${server.serverName}"`,
@@ -92,16 +88,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can unassign domains
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can unassign domains
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -134,6 +124,8 @@ export async function DELETE(
       where: { id },
       data: { serverId: null }
     })
+
+    await ActivityLogger.domainUpdated(session.user.id, updatedDomain.domain, updatedDomain.id)
 
     return NextResponse.json({
       success: true,

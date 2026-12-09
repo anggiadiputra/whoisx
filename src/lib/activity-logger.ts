@@ -7,7 +7,7 @@ interface LogActivityParams {
   userId?: string
   entityType?: string
   entityId?: string
-  metadata?: any
+  metadata?: Record<string, unknown>
 }
 
 export async function logActivity({

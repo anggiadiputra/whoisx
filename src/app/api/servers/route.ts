@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { ServerType, ServerStatus } from '@prisma/client'
-import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
+import { encryptLegacyPasswords, presentCredentials } from '@/lib/credentials'
+import { encryptSecret } from '@/lib/secret-box'
+import { ActivityLogger } from '@/lib/activity-logger'
+import { ServerType } from '@prisma/client'
+import { PRIVATE_CACHE_CONTROL, requireManager } from '@/lib/permissions'
+import { daysUntil } from '@/lib/expiry'
 
 // GET /api/servers - List all servers with stats
-export async function GET(request: NextRequest) {
+export async function GET() {
   const headers = new Headers()
   headers.set('Cache-Control', PRIVATE_CACHE_CONTROL)
   
@@ -36,71 +40,24 @@ export async function GET(request: NextRequest) {
       }
     })
 
-    // Calculate days to expiry for each server
-    const serversWithCalculatedExpiry = servers.map(server => {
-      let daysToExpiry = null
-      if (server.expiryDate) {
-        const now = new Date()
-        const expiryDate = new Date(server.expiryDate)
-        
-        // Set both dates to start of day for accurate day comparison
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        
-        const diffTime = expiryStartOfDay.getTime() - nowStartOfDay.getTime()
-        daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-      }
+    await encryptLegacyPasswords('server', servers)
 
-      return {
-        ...withoutPassword(server, session.user.role),
-        daysToExpiry,
-        domainCount: server.domains.length
-      }
-    })
+    const now = new Date()
+    const serversWithCalculatedExpiry = await Promise.all(servers.map(async server => ({
+      ...(await presentCredentials(server, session.user.role)),
+      daysToExpiry: daysUntil(server.expiryDate, now),
+      domainCount: server.domains.length
+    })))
 
-    // Calculate statistics
+    const days = serversWithCalculatedExpiry.map(s => s.daysToExpiry)
     const stats = {
       total: servers.length,
-      active: servers.filter(s => {
-        // Server is active if status is ACTIVE AND not expired
-        if (s.status !== 'ACTIVE') return false
-        if (!s.expiryDate) return true // No expiry date means active
-        
-        const now = new Date()
-        const expiryDate = new Date(s.expiryDate)
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        
-        return expiryStartOfDay.getTime() >= nowStartOfDay.getTime() // Not expired
-      }).length,
-      expired: servers.filter(s => {
-        if (!s.expiryDate) return false
-        const now = new Date()
-        const expiryDate = new Date(s.expiryDate)
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        return expiryStartOfDay.getTime() < nowStartOfDay.getTime()
-      }).length,
-      expiring7: servers.filter(s => {
-        if (!s.expiryDate) return false
-        const now = new Date()
-        const expiryDate = new Date(s.expiryDate)
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        const diffTime = expiryStartOfDay.getTime() - nowStartOfDay.getTime()
-        const daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-        return daysToExpiry > 0 && daysToExpiry <= 7 // Exclude expired (> 0)
-      }).length,
-      expiring30: servers.filter(s => {
-        if (!s.expiryDate) return false
-        const now = new Date()
-        const expiryDate = new Date(s.expiryDate)
-        const nowStartOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const expiryStartOfDay = new Date(expiryDate.getFullYear(), expiryDate.getMonth(), expiryDate.getDate())
-        const diffTime = expiryStartOfDay.getTime() - nowStartOfDay.getTime()
-        const daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-        return daysToExpiry > 0 && daysToExpiry <= 30 // Exclude expired (> 0)
-      }).length,
+      // ACTIVE and not past its expiry date (no date counts as not expired)
+      active: serversWithCalculatedExpiry.filter(s => s.status === 'ACTIVE' && (s.daysToExpiry === null || s.daysToExpiry >= 0)).length,
+      expired: days.filter(d => d !== null && d < 0).length,
+      // Same windows as the domain stats: today counts as expiring
+      expiring7: days.filter(d => d !== null && d >= 0 && d <= 7).length,
+      expiring30: days.filter(d => d !== null && d >= 0 && d <= 30).length,
       hosting: servers.filter(s => s.serverType === 'HOSTING').length,
       vps: servers.filter(s => s.serverType === 'VPS').length
     }
@@ -123,16 +80,10 @@ export async function GET(request: NextRequest) {
 // POST /api/servers - Create new server
 export async function POST(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can create servers
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can create servers
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const body = await request.json()
@@ -176,7 +127,7 @@ export async function POST(request: NextRequest) {
         daysToExpiry,
         ipAddress: body.ipAddress?.trim() || null,
         username: body.username?.trim() || null,
-        password: body.password?.trim() || null, // TODO: Encrypt in production
+        password: await encryptSecret(body.password?.trim()),
         notes: body.notes?.trim() || null
       }
     })
@@ -194,12 +145,12 @@ export async function POST(request: NextRequest) {
       // console.log(`✅ Assigned ${body.domainIds.length} domains to server:`, server.serverName)
     }
 
-    // console.log('✅ Server created successfully:', server.serverName)
+    await ActivityLogger.serverAdded(session.user.id, server.serverName, server.id)
 
     return NextResponse.json({
       success: true,
       message: 'Server ditambahkan',
-      server
+      server: await presentCredentials(server, session.user.role)
     })
 
   } catch (error) {

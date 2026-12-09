@@ -11,6 +11,22 @@ export function canManage(role?: UserRole | null): boolean {
 }
 
 /**
+ * Resolve the session for a read endpoint. The middleware only decodes the cookie;
+ * getServerSession also re-reads the account, so suspended or deleted users are refused here.
+ */
+export async function requireSession(): Promise<
+  { session: Session; error?: undefined } | { session?: undefined; error: NextResponse }
+> {
+  const session = await getServerSession(authOptions)
+
+  if (!session?.user) {
+    return { error: NextResponse.json({ success: false, error: 'Kamu perlu masuk dulu' }, { status: 401 }) }
+  }
+
+  return { session }
+}
+
+/**
  * Resolve the session for a write endpoint.
  * Returns either the session or a ready-to-return 401/403 response.
  */
@@ -31,18 +47,19 @@ export async function requireManager(): Promise<
 }
 
 /**
- * Strip stored credentials from a server/website record unless the viewer may manage it
+ * Resolve the session for an admin-only endpoint (users, settings, deleting servers and websites).
  */
-export function withoutPassword<T extends { password?: string | null }>(
-  record: T,
-  role?: UserRole | null
-): T | Omit<T, 'password'> {
-  if (canManage(role)) {
-    return record
+export async function requireAdmin(): Promise<
+  { session: Session; error?: undefined } | { session?: undefined; error: NextResponse }
+> {
+  const { session, error } = await requireSession()
+  if (error) return { error }
+
+  if (session.user.role !== UserRole.ADMIN) {
+    return { error: NextResponse.json({ success: false, error: 'Kamu nggak punya akses untuk ini' }, { status: 403 }) }
   }
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { password, ...rest } = record
-  return rest
+
+  return { session }
 }
 
 // API responses contain per-user, authenticated data and must never be stored by shared caches

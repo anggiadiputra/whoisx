@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
 import bcrypt from 'bcryptjs'
+import type { Prisma } from '@prisma/client'
 
 export async function GET() {
   try {
@@ -45,7 +46,8 @@ export async function PUT(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { name, email, currentPassword, newPassword } = body
+    const { name, currentPassword, newPassword } = body
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
 
     // Validate required fields
     if (!name || !email) {
@@ -73,7 +75,7 @@ export async function PUT(request: NextRequest) {
     }
 
     // Prepare update data
-    const updateData: any = {
+    const updateData: Prisma.UserUpdateInput = {
       name,
       email,
       updatedAt: new Date()

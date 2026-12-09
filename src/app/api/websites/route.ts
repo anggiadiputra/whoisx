@@ -2,13 +2,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { encryptLegacyPasswords, presentCredentials } from '@/lib/credentials'
+import { encryptSecret } from '@/lib/secret-box'
+import { ActivityLogger } from '@/lib/activity-logger'
 import { WebsiteStatus } from '@prisma/client'
-import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
+import { PRIVATE_CACHE_CONTROL, requireManager } from '@/lib/permissions'
 import { normalizeSubdomain, websiteAddress } from '@/lib/subdomain'
 import { websiteInclude, resolveServerId } from '@/lib/website-server'
 
 // GET /api/websites - List all websites with stats
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
     const session = await getServerSession(authOptions)
     
@@ -24,6 +27,7 @@ export async function GET(request: NextRequest) {
       ],
       include: websiteInclude
     })
+    await encryptLegacyPasswords('website', websites)
 
     // Calculate statistics
     const stats = {
@@ -39,7 +43,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      websites: websites.map(website => withoutPassword(website, session.user.role)),
+      websites: await Promise.all(websites.map(website => presentCredentials(website, session.user.role))),
       stats
     }, { headers: { 'Cache-Control': PRIVATE_CACHE_CONTROL } })
 
@@ -55,16 +59,10 @@ export async function GET(request: NextRequest) {
 // POST /api/websites - Create new website
 export async function POST(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can create websites
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can create websites
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const body = await request.json()
@@ -126,7 +124,7 @@ export async function POST(request: NextRequest) {
         domainId: body.domainId,
         subdomain: subdomain.value,
         username: body.username?.trim() || null,
-        password: body.password?.trim() || null, // TODO: Encrypt in production
+        password: await encryptSecret(body.password?.trim()),
         cms: body.cms?.trim() || null,
         description: body.description?.trim() || null,
         notes: body.notes?.trim() || null,
@@ -137,12 +135,12 @@ export async function POST(request: NextRequest) {
       include: websiteInclude
     })
 
-    // console.log('✅ Website created successfully:', website.siteName)
+    await ActivityLogger.websiteAdded(session.user.id, website.siteName, website.id)
 
     return NextResponse.json({
       success: true,
       message: 'Website ditambahkan',
-      website
+      website: await presentCredentials(website, session.user.role)
     })
 
   } catch (error) {

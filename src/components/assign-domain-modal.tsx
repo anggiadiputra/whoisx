@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -17,7 +17,7 @@ interface Domain {
     provider: string
     serverType: string
     status: string
-  }
+  } | null
 }
 
 interface ServerOption {
@@ -43,20 +43,7 @@ export function AssignDomainModal({ domain, isOpen, onClose, onSuccess }: Assign
   const [loading, setLoading] = useState(false)
   const [fetchingServers, setFetchingServers] = useState(false)
 
-  // Fetch servers when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      fetchServers()
-      // Pre-select current server if domain is already assigned
-      if (domain?.server) {
-        setSelectedServerId(domain.server.id)
-      } else {
-        setSelectedServerId('')
-      }
-    }
-  }, [isOpen, domain])
-
-  const fetchServers = async () => {
+  const fetchServers = useCallback(async () => {
     try {
       setFetchingServers(true)
       const response = await fetch('/api/servers', {
@@ -85,7 +72,22 @@ export function AssignDomainModal({ domain, isOpen, onClose, onSuccess }: Assign
     } finally {
       setFetchingServers(false)
     }
-  }
+  }, [toast])
+
+  // Fetch servers when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      fetchServers()
+      // Pre-select current server if domain is already assigned
+      if (domain?.server) {
+        setSelectedServerId(domain.server.id)
+      } else {
+        setSelectedServerId('')
+      }
+    }
+  }, [isOpen, domain, fetchServers])
+
+
 
   const handleAssign = async () => {
     if (!domain || !selectedServerId) return
@@ -169,7 +171,7 @@ export function AssignDomainModal({ domain, isOpen, onClose, onSuccess }: Assign
         <DialogHeader>
           <DialogTitle>Pasang domain ke server</DialogTitle>
           <DialogDescription>
-            Pasang "{domain?.domain}" ke server. Satu domain cuma bisa dipasang ke satu server.
+            Pasang &ldquo;{domain?.domain}&rdquo; ke server. Satu domain cuma bisa dipasang ke satu server.
           </DialogDescription>
         </DialogHeader>
 

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { batchLookupDomains } from '@/lib/rdap'
-import { DomainStatus } from '@prisma/client'
 import { requireManager } from '@/lib/permissions'
+import { replaceWhoisCache, whoisDomainFields } from '@/lib/domain-whois'
 
 // POST /api/whois/batch - Batch WHOIS lookup for multiple domains
 export async function POST(request: NextRequest) {
@@ -31,15 +31,7 @@ export async function POST(request: NextRequest) {
     }
     
     const results = []
-    let completed = 0
-    
-    // Perform batch WHOIS lookup
-    // console.log(`Starting batch WHOIS lookup for ${domains.length} domains`)
-    
-    const batchResults = await batchLookupDomains(domains, (completedCount, total) => {
-      completed = completedCount
-      // console.log(`Batch progress: ${completedCount}/${total}`)
-    })
+    const batchResults = await batchLookupDomains(domains)
     
     // Process results and update/create domain records
     for (const result of batchResults) {
@@ -54,12 +46,7 @@ export async function POST(request: NextRequest) {
           
           const domainData = {
             domain: domainLower,
-            registrar: result.data.registrar,
-            createdDate: result.data.createdDate,
-            expiryDate: result.data.expiryDate,
-            status: DomainStatus.ACTIVE,
-            daysToExpiry: result.data.daysToExpiry,
-            lastChecked: new Date()
+            ...whoisDomainFields(result.data),
           }
           
           if (existingDomain) {
@@ -98,20 +85,9 @@ export async function POST(request: NextRequest) {
             })
           }
           
-          // Cache WHOIS data
-          if (result.rawData) {
-            // Delete old cache
-            await prisma.whoisCache.deleteMany({
-              where: { domain: domainLower }
-            })
-            
-            // Create new cache
-            await prisma.whoisCache.create({
-              data: {
-                domain: domainLower,
-                whoisData: result.rawData as any
-              }
-            })
+          // Cache WHOIS data (skipped domains are not touched)
+          if (result.rawData && (!existingDomain || updateExisting)) {
+            await replaceWhoisCache(domainLower, result.rawData)
           }
         } else {
           // WHOIS lookup failed
@@ -122,13 +98,13 @@ export async function POST(request: NextRequest) {
             error: result.error
           })
         }
-      } catch (dbError: any) {
+      } catch (dbError) {
         console.error(`Database error for domain ${result.domain}:`, dbError)
         results.push({
           domain: result.domain,
           action: 'failed',
           success: false,
-          error: 'Gagal menyimpan ke database: ' + dbError.message
+          error: 'Gagal menyimpan ke database: ' + (dbError instanceof Error ? dbError.message : String(dbError))
         })
       }
     }
@@ -148,7 +124,7 @@ export async function POST(request: NextRequest) {
       },
       results
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error in batch WHOIS lookup:', error)
     return NextResponse.json({
       success: false,

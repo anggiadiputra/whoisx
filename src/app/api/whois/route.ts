@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { lookupDomain, isCacheValid } from '@/lib/rdap'
 import { requireManager } from '@/lib/permissions'
+import { replaceWhoisCache } from '@/lib/domain-whois'
 
 // POST /api/whois - Single domain WHOIS lookup
 export async function POST(request: NextRequest) {
@@ -42,7 +43,6 @@ export async function POST(request: NextRequest) {
     }
     
     // Perform fresh WHOIS lookup
-    // console.log(`Performing WHOIS lookup for ${domain}`)
     const whoisResult = await lookupDomain(domain)
     
     if (!whoisResult.success) {
@@ -53,20 +53,10 @@ export async function POST(request: NextRequest) {
       }, { status: 400 })
     }
     
-    // Cache the result
-    if (whoisResult.rawData) {
-      // Delete old cache entries for this domain
-      await prisma.whoisCache.deleteMany({
-        where: { domain: domainLower }
-      })
-      
-      // Create new cache entry
-      await prisma.whoisCache.create({
-        data: {
-          domain: domainLower,
-          whoisData: whoisResult.rawData as any
-        }
-      })
+    // The cache belongs to tracked domains (foreign key), so only those are cached
+    const tracked = await prisma.domain.findUnique({ where: { domain: domainLower }, select: { id: true } })
+    if (tracked && whoisResult.rawData) {
+      await replaceWhoisCache(domainLower, whoisResult.rawData)
     }
     
     return NextResponse.json({
@@ -76,7 +66,7 @@ export async function POST(request: NextRequest) {
       source: 'fresh',
       provider: whoisResult.provider
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error in WHOIS lookup:', error)
     return NextResponse.json({
       success: false,

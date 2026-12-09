@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TurnstileWidget } from '@/components/turnstile-widget'
 import { TURNSTILE_FAILED } from '@/lib/turnstile'
+import { ACCOUNT_INACTIVE } from '@/lib/auth-errors'
 import { AlertCircle, Eye, EyeOff, Globe, Loader2, ArrowRight } from 'lucide-react'
 
 interface SignInFormProps {
@@ -43,7 +44,9 @@ export function SignInForm({ registrationEnabled, turnstileSiteKey }: SignInForm
       if (result?.error) {
         setError(result.error === TURNSTILE_FAILED
           ? 'Pemeriksaan keamanan gagal. Coba lagi, ya.'
-          : 'Email atau kata sandi salah')
+          : result.error === ACCOUNT_INACTIVE
+            ? 'Akunmu sedang nonaktif. Hubungi admin, ya.'
+            : 'Email atau kata sandi salah')
         // The token was spent on this attempt
         if (turnstileSiteKey) setTurnstileResetKey(key => key + 1)
       } else {
@@ -54,7 +57,7 @@ export function SignInForm({ registrationEnabled, turnstileSiteKey }: SignInForm
           router.push(from)
         }
       }
-    } catch (error) {
+    } catch {
       setError('Ada yang salah. Coba lagi, ya.')
     } finally {
       setLoading(false)

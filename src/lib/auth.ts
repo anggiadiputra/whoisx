@@ -2,9 +2,10 @@ import { NextAuthOptions } from "next-auth"
 import CredentialsProvider from "next-auth/providers/credentials"
 import bcrypt from "bcryptjs"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { UserRole, UserStatus } from "@prisma/client"
 import { ActivityLogger } from "@/lib/activity-logger"
 import { TURNSTILE_FAILED, verifyTurnstileToken } from "@/lib/turnstile"
+import { ACCOUNT_INACTIVE } from "@/lib/auth-errors"
 import { getActiveTurnstile } from "@/lib/app-settings"
 
 export const authOptions: NextAuthOptions = {
@@ -24,14 +25,15 @@ export const authOptions: NextAuthOptions = {
           throw new Error(TURNSTILE_FAILED)
         }
 
+        if (!credentials?.email || !credentials?.password) {
+          return null
+        }
+
+        let user
         try {
-          if (!credentials?.email || !credentials?.password) {
-            return null
-          }
-          
-          const user = await prisma.user.findUnique({
+          user = await prisma.user.findUnique({
             where: {
-              email: credentials.email.toLowerCase()
+              email: credentials.email.trim().toLowerCase()
             }
           })
 
@@ -47,16 +49,21 @@ export const authOptions: NextAuthOptions = {
           if (!isPasswordValid) {
             return null
           }
-
-          return {
-            id: user.id,
-            email: user.email,
-            name: user.name,
-            role: user.role,
-          }
         } catch (error) {
           console.error('Auth error:', error)
           return null
+        }
+
+        // Checked only after the password, so it doesn't reveal which emails have accounts
+        if (user.status !== UserStatus.ACTIVE) {
+          throw new Error(ACCOUNT_INACTIVE)
+        }
+
+        return {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          role: user.role,
         }
       }
     })
@@ -66,23 +73,38 @@ export const authOptions: NextAuthOptions = {
     maxAge: 30 * 24 * 60 * 60, // 30 days
   },
   callbacks: {
-    async jwt({ token, user, trigger, session }) {
+    async jwt({ token, user }) {
       if (user) {
         token.role = user.role
         token.name = user.name
         token.email = user.email
+        return token
       }
-      
-      // Handle session update
-      if (trigger === "update" && session) {
-        if (session.name) {
-          token.name = session.name
-        }
-        if (session.email) {
-          token.email = session.email
-        }
+
+      // The JWT lives for 30 days, so re-read the account on every session check:
+      // a role change, suspension or deletion then takes effect on the next request.
+      // Throwing here makes NextAuth return no session and clear the cookie.
+      let current
+      try {
+        current = await prisma.user.findUnique({
+          where: { id: token.sub! },
+          select: { role: true, status: true, name: true, email: true },
+        })
+      } catch (error) {
+        // A database hiccup shouldn't sign everyone out; API routes fail on their own anyway
+        console.error('Session refresh failed:', error)
+        return token
       }
-      
+
+      if (!current || current.status !== UserStatus.ACTIVE) {
+        throw new Error('Session revoked: account removed or not active')
+      }
+
+      token.role = current.role
+      token.name = current.name
+      // Profile edits are saved first, so update() from the client needs nothing extra here
+      token.email = current.email
+
       return token
     },
     async session({ session, token }) {

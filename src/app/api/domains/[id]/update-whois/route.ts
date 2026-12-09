@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { lookupDomain } from '@/lib/rdap'
 import { requireManager } from '@/lib/permissions'
+import { saveWhoisResult } from '@/lib/domain-whois'
+import { notifyWhoisUpdated } from '@/lib/whatsapp'
 
 export async function POST(
   request: NextRequest,
@@ -28,57 +30,20 @@ export async function POST(
       }, { status: 404 })
     }
 
-    // console.log(`🔄 Updating WHOIS for ${domain.domain}`)
-
-    // Perform fresh WHOIS lookup
     const whoisResult = await lookupDomain(domain.domain)
 
     if (!whoisResult.success) {
-      // console.log(`❌ WHOIS update failed for ${domain.domain}: ${whoisResult.error}`)
       return NextResponse.json({
         success: false,
         error: whoisResult.error || 'Gagal mengambil data WHOIS. Coba lagi, ya.'
-      }, { status: 500 })
+      }, { status: 502 })
     }
 
-    // Update domain record with new WHOIS data
-    const updatedDomain = await prisma.domain.update({
-      where: { id },
-      data: {
-        registrar: whoisResult.data?.registrar,
-        createdDate: whoisResult.data?.createdDate,
-        expiryDate: whoisResult.data?.expiryDate,
-        updatedDate: whoisResult.data?.updatedDate,
-        daysToExpiry: whoisResult.data?.daysToExpiry,
-        lastChecked: new Date(),
-        
-        // WHOIS fields (excluding only the 3 contact fields as requested)
-        nameServers: whoisResult.data?.nameservers ? JSON.stringify(whoisResult.data.nameservers) : null,
-        domainStatus: whoisResult.data?.domainStatus,
-        dnssecStatus: whoisResult.data?.dnssecStatus,
-        registrarWhoisServer: whoisResult.data?.registrarWhoisServer,
-        
-        updatedAt: new Date()
-      }
-    })
-
-    // Update WHOIS cache with new data
-    if (whoisResult.rawData) {
-      // Delete old cache entries for this domain
-      await prisma.whoisCache.deleteMany({
-        where: { domain: domain.domain }
-      })
-
-      // Create new cache entry
-      await prisma.whoisCache.create({
-        data: {
-          domain: domain.domain,
-          whoisData: whoisResult.rawData as any
-        }
-      })
+    const updatedDomain = await saveWhoisResult(domain.id, domain.domain, whoisResult)
+    // Only a changed expiry date is worth a message (usually: the domain was renewed)
+    if (updatedDomain && updatedDomain.expiryDate?.getTime() !== domain.expiryDate?.getTime()) {
+      await notifyWhoisUpdated(domain.domain, domain.expiryDate, updatedDomain.expiryDate)
     }
-
-    // console.log(`✅ WHOIS updated successfully for ${domain.domain}`)
 
     return NextResponse.json({
       success: true,
@@ -87,7 +52,7 @@ export async function POST(
       provider: whoisResult.provider
     })
 
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error updating WHOIS:', error)
     return NextResponse.json({
       success: false,

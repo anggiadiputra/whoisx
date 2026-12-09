@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/hooks/use-toast'
@@ -12,7 +12,6 @@ import {
   ExternalLink
 } from 'lucide-react'
 import { formatIndonesianDate } from '@/lib/utils'
-import { sendWhoisUpdateNotification } from '@/lib/whatsapp-notifications'
 
 interface WhoisDetailModalProps {
   domainId: string
@@ -21,6 +20,20 @@ interface WhoisDetailModalProps {
   children?: React.ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+}
+
+// The parts of the raw RDAP response this dialog falls back to (shape varies by registry)
+interface RawRdapData {
+  handle?: string
+  domainId?: string
+  'Domain ID'?: string
+  events?: { eventAction: string; eventDate: string }[]
+  status?: string[] | string
+  nameservers?: { ldhName?: string }[]
+  entities?: { roles?: string[]; vcardArray?: [string, [string, unknown, string, unknown][]] }[]
+  dnssec?: string
+  DNSSEC?: string
+  secureDNS?: { delegationSigned?: boolean }
 }
 
 interface WhoisDetail {
@@ -37,16 +50,16 @@ interface WhoisDetail {
   registrarAbuseContactPhone?: string
   domainStatus?: string[]
   nameServers?: string[]
-  registrant?: any
-  admin?: any
-  tech?: any
-  billing?: any
+  registrant?: unknown
+  admin?: unknown
+  tech?: unknown
+  billing?: unknown
   dnssec?: string
   lastChecked: string
   whoisCachedAt?: string
   notes?: string
   renewalPrice?: number
-  rawWhoisData?: any
+  rawWhoisData?: RawRdapData | null
 }
 
 export function WhoisDetailModal({ domainId, domainName, children, open: controlledOpen, onOpenChange }: WhoisDetailModalProps) {
@@ -109,15 +122,8 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
         // Trigger a refresh of the parent component if needed
         // This can be done via props callback or custom event
         window.dispatchEvent(new CustomEvent('domainUpdated', { detail: { domainId } }))
-        
-        // Send WhatsApp notification for WHOIS update
-        try {
-          await sendWhoisUpdateNotification(domainName)
-        } catch (error) {
-          // WhatsApp notification failed silently
-          // Don't show error to user as this is optional feature
-        }
-        
+
+        // The server sends the WhatsApp message when the expiry date changed
       } else {
         toast({
           title: "Gagal memperbarui",
@@ -216,7 +222,7 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                       // If not available, try to get from RDAP events
                       if (!createdDate && whoisData.rawWhoisData?.events) {
                         const registrationEvent = whoisData.rawWhoisData.events.find(
-                          (event: any) => event.eventAction === 'registration'
+                          (event) => event.eventAction === 'registration'
                         )
                         if (registrationEvent?.eventDate) {
                           createdDate = registrationEvent.eventDate
@@ -239,7 +245,7 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                       // If not available, try to get from RDAP events
                       if (!updatedDate && whoisData.rawWhoisData?.events) {
                         const updateEvent = whoisData.rawWhoisData.events.find(
-                          (event: any) => event.eventAction === 'last changed' || event.eventAction === 'last updated'
+                          (event) => event.eventAction === 'last changed' || event.eventAction === 'last updated'
                         )
                         if (updateEvent?.eventDate) {
                           updatedDate = updateEvent.eventDate
@@ -262,7 +268,7 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                       // If not available, try to get from RDAP events
                       if (!expiryDate && whoisData.rawWhoisData?.events) {
                         const expirationEvent = whoisData.rawWhoisData.events.find(
-                          (event: any) => event.eventAction === 'expiration'
+                          (event) => event.eventAction === 'expiration'
                         )
                         if (expirationEvent?.eventDate) {
                           expiryDate = expirationEvent.eventDate
@@ -285,8 +291,9 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                         : whoisData.status
                       
                       // If not available, try to get from RDAP status
-                      if (!status && whoisData.rawWhoisData?.status) {
-                        status = whoisData.rawWhoisData.status[0] || whoisData.rawWhoisData.status
+                      const rawStatus = whoisData.rawWhoisData?.status
+                      if (!status && rawStatus) {
+                        status = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
                       }
                       
                       return status || '–'
@@ -301,9 +308,9 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                   
                   // If no nameservers in processed data, try to get from raw data
                   if (nameServers.length === 0 && whoisData.rawWhoisData?.nameservers) {
-                    nameServers = whoisData.rawWhoisData.nameservers.map((ns: any) => 
-                      ns.ldhName || ns.name || ns.toString()
-                    )
+                    nameServers = whoisData.rawWhoisData.nameservers
+                      .map((ns) => ns.ldhName)
+                      .filter((name): name is string => !!name)
                   }
                   
                   if (nameServers.length > 0) {
@@ -330,20 +337,20 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                     <div className="text-sm text-ink font-medium">
                       {(() => {
                         // PRIORITIZE RDAP data over database registrar ID
-                        let registrar = null
+                        let registrar: string | null = null
                         
                         // First try to get from RDAP entities (this contains the actual name)
                         if (whoisData.rawWhoisData?.entities) {
                           const registrarEntity = whoisData.rawWhoisData.entities.find(
-                            (entity: any) => entity.roles && entity.roles.includes('registrar')
+                            (entity) => entity.roles && entity.roles.includes('registrar')
                           )
                           if (registrarEntity?.vcardArray) {
                             // Extract name from vCard
                             const fnField = registrarEntity.vcardArray[1]?.find(
-                              (field: any) => field[0] === 'fn'
+                              (field) => field[0] === 'fn'
                             )
                             if (fnField && fnField[3]) {
-                              registrar = fnField[3]
+                              registrar = String(fnField[3])
                             }
                           }
                         }
@@ -491,10 +498,10 @@ export function WhoisDetailModal({ domainId, domainName, children, open: control
                     const result = await response.json()
                     throw new Error(result.error || 'Domain gagal dihapus')
                   }
-                } catch (error: any) {
+                } catch (error) {
                   toast({
                     title: "Gagal menghapus",
-                    description: error.message || 'Domain gagal dihapus',
+                    description: (error instanceof Error && error.message) || 'Domain gagal dihapus',
                     variant: "destructive",
                   })
                 }

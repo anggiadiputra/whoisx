@@ -7,7 +7,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -25,7 +24,6 @@ import {
   Globe,
   Shield,
   Send,
-  AlertTriangle,
   FileSearch,
   Clock,
   Smartphone,
@@ -43,19 +41,23 @@ interface SavedTurnstile {
 
 interface WhatsAppSettings {
   enabled: boolean
-  token: string
-  phoneNumber: string
-  notifications: {
-    domainExpiry: boolean
-    whoisUpdates: boolean
-    criticalAlerts: boolean
-    dailyReports: boolean
-  }
-  expiryThresholds: {
+  // One or more numbers, comma-separated
+  target: string
+  notifyExpiry: boolean
+  notifyWhois: boolean
+  thresholds: {
     critical: number  // days
     warning: number   // days
     reminder: number  // days
   }
+}
+
+const DEFAULT_WHATSAPP: WhatsAppSettings = {
+  enabled: false,
+  target: '',
+  notifyExpiry: true,
+  notifyWhois: false,
+  thresholds: { critical: 7, warning: 30, reminder: 90 },
 }
 
 export default function SettingsPage() {
@@ -78,33 +80,27 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(false)
   const [testLoading, setTestLoading] = useState(false)
   
-  const [whatsappSettings, setWhatsappSettings] = useState<WhatsAppSettings>({
-    enabled: false,
-    token: '',
-    phoneNumber: '',
-    notifications: {
-      domainExpiry: true,
-      whoisUpdates: false,
-      criticalAlerts: true,
-      dailyReports: false
-    },
-    expiryThresholds: {
-      critical: 7,
-      warning: 30,
-      reminder: 90
-    }
-  })
-
-  // Load settings from localStorage on component mount
-  useEffect(() => {
-    const savedSettings = localStorage.getItem('whatsappSettings')
-    if (savedSettings) {
-      setWhatsappSettings(JSON.parse(savedSettings))
-    }
-  }, [])
+  // WhatsApp settings live on the server; the token is write-only (blank keeps the saved one)
+  const [whatsappSettings, setWhatsappSettings] = useState<WhatsAppSettings>(DEFAULT_WHATSAPP)
+  const [savedWhatsapp, setSavedWhatsapp] = useState<WhatsAppSettings | null>(null)
+  const [whatsappToken, setWhatsappToken] = useState('')
+  const [whatsappTokenSet, setWhatsappTokenSet] = useState(false)
+  const [reminderPreview, setReminderPreview] = useState<{ due: number; message: string | null } | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
 
   useEffect(() => {
-    if ((session?.user as any)?.role !== 'ADMIN') return
+    if (session?.user?.role !== 'ADMIN') return
+    fetch('/api/settings/whatsapp')
+      .then(response => response.ok ? response.json() : null)
+      .then(result => {
+        if (!result?.settings) return
+        setWhatsappSettings(result.settings)
+        setSavedWhatsapp(result.settings)
+        setWhatsappTokenSet(result.tokenSet)
+      })
+      .catch(() => {
+        // Leave the defaults; saving shows any error
+      })
     fetch('/api/settings/general')
       .then(response => response.ok ? response.json() : null)
       .then(result => {
@@ -143,7 +139,7 @@ export default function SettingsPage() {
   }
 
   // Only allow Admin users to access settings
-  const userRole = (session?.user as any)?.role
+  const userRole = session?.user?.role
   if (userRole !== 'ADMIN') {
     return (
       <div>
@@ -241,18 +237,34 @@ export default function SettingsPage() {
         }
       }
 
-      // WhatsApp settings are still kept in this browser only
-      localStorage.setItem('whatsappSettings', JSON.stringify(whatsappSettings))
+      const whatsappChanged = savedWhatsapp === null ||
+        JSON.stringify(whatsappSettings) !== JSON.stringify(savedWhatsapp) ||
+        whatsappToken.trim() !== ''
+      if (whatsappChanged) {
+        const response = await fetch('/api/settings/whatsapp', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: whatsappSettings, token: whatsappToken.trim() }),
+        })
+        const result = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          throw new Error(result.error || 'Gagal menyimpan pengaturan WhatsApp')
+        }
+        setWhatsappSettings(result.settings)
+        setSavedWhatsapp(result.settings)
+        setWhatsappTokenSet(result.tokenSet)
+        setWhatsappToken('')
+      }
       
       toast({
         title: "Pengaturan tersimpan",
         description: "Pengaturan kamu sudah disimpan",
         variant: "default",
       })
-    } catch (error: any) {
+    } catch (error) {
       toast({
         title: "Gagal menyimpan",
-        description: error.message || "Gagal menyimpan pengaturan. Coba lagi, ya.",
+        description: (error instanceof Error && error.message) || "Gagal menyimpan pengaturan. Coba lagi, ya.",
         variant: "destructive",
       })
     } finally {
@@ -261,46 +273,27 @@ export default function SettingsPage() {
   }
 
   const handleTestMessage = async () => {
-    if (!whatsappSettings.token || !whatsappSettings.phoneNumber) {
-      toast({
-        title: "Konfigurasi belum lengkap",
-        description: "Isi dulu token API dan nomor WhatsApp sebelum tes",
-        variant: "destructive",
-      })
-      return
-    }
-
     setTestLoading(true)
     try {
-      const data = new FormData()
-      data.append("target", whatsappSettings.phoneNumber)
-      data.append("message", `🔔 Notifikasi tes dari ${appName}\n\nIni pesan tes untuk memastikan integrasi WhatsApp kamu sudah berjalan.\n\n✅ Konfigurasi berhasil!`)
-      data.append("countryCode", "62")
-
-      const response = await fetch("https://api.fonnte.com/send", {
-        method: "POST",
-        mode: "cors",
-        headers: new Headers({
-          Authorization: whatsappSettings.token,
-        }),
-        body: data,
+      // Uses the number and token typed here, or the saved ones
+      const response = await fetch('/api/notifications/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: whatsappSettings.target, token: whatsappToken.trim() }),
       })
-
-      const result = await response.json()
-      
-      if (response.ok && result.status) {
-        toast({
-          title: "Pesan tes terkirim",
-          description: "Pesan tes WhatsApp berhasil dikirim. Cek ponsel kamu.",
-          variant: "default",
-        })
-      } else {
-        throw new Error(result.reason || 'Gagal mengirim pesan tes')
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(result.error || 'Gagal mengirim pesan tes')
       }
-    } catch (error: any) {
+      toast({
+        title: "Pesan tes terkirim",
+        description: "Pesan tes WhatsApp berhasil dikirim. Cek ponsel kamu.",
+        variant: "default",
+      })
+    } catch (error) {
       toast({
         title: "Tes gagal",
-        description: error.message || 'Gagal mengirim pesan tes',
+        description: error instanceof Error ? error.message : 'Gagal mengirim pesan tes',
         variant: "destructive",
       })
     } finally {
@@ -308,59 +301,26 @@ export default function SettingsPage() {
     }
   }
 
-  const sendDomainExpiryAlert = async (domain: string, daysLeft: number) => {
-    if (!whatsappSettings.enabled || !whatsappSettings.notifications.domainExpiry) return
-
+  // What today's reminder would say, from the saved thresholds (nothing is sent)
+  const handlePreviewReminder = async () => {
+    setPreviewLoading(true)
     try {
-      const data = new FormData()
-      data.append("target", whatsappSettings.phoneNumber)
-      
-      let message = ""
-      let urgencyIcon = ""
-      
-      if (daysLeft <= 1) {
-        urgencyIcon = "🚨"
-        message = `${urgencyIcon} PERINGATAN KRITIS DOMAIN\n\n` +
-                 `Domain: ${domain}\n` +
-                 `Status: KEDALUWARSA ${daysLeft === 0 ? 'HARI INI' : 'BESOK'}\n` +
-                 `Tindakan: SEGERA PERPANJANG\n\n` +
-                 `⚠️ Domain akan nonaktif kalau tidak diperpanjang!`
-      } else if (daysLeft <= 7) {
-        urgencyIcon = "⚠️"
-        message = `${urgencyIcon} Peringatan domain kedaluwarsa\n\n` +
-                 `Domain: ${domain}\n` +
-                 `Kedaluwarsa dalam: ${daysLeft} hari\n` +
-                 `Tindakan: Segera perpanjang, ya\n\n` +
-                 `📅 Sebaiknya diperpanjang dalam beberapa hari ini`
-      } else if (daysLeft <= 30) {
-        urgencyIcon = "📋"
-        message = `${urgencyIcon} Pengingat perpanjangan domain\n\n` +
-                 `Domain: ${domain}\n` +
-                 `Kedaluwarsa dalam: ${daysLeft} hari\n` +
-                 `Status: Mulai rencanakan perpanjangan\n\n` +
-                 `💡 Perpanjang lebih awal supaya nggak mepet`
+      const response = await fetch('/api/cron/expiry-reminders')
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(result.error || 'Gagal memuat pratinjau')
       }
-
-      data.append("message", message)
-      data.append("countryCode", "62")
-
-      const response = await fetch("https://api.fonnte.com/send", {
-        method: "POST",
-        mode: "cors",
-        headers: new Headers({
-          Authorization: whatsappSettings.token,
-        }),
-        body: data,
-      })
-
-      return response.ok
+      setReminderPreview({ due: result.due, message: result.message })
     } catch (error) {
-      console.error('Failed to send WhatsApp alert:', error)
-      return false
+      toast({
+        title: "Pratinjau gagal",
+        description: error instanceof Error ? error.message : 'Gagal memuat pratinjau',
+        variant: "destructive",
+      })
+    } finally {
+      setPreviewLoading(false)
     }
   }
-
-
 
   return (
     <div>
@@ -429,7 +389,7 @@ export default function SettingsPage() {
                   <span>Integrasi WhatsApp</span>
                 </CardTitle>
                 <CardDescription>
-                  Atur notifikasi WhatsApp untuk peringatan domain lewat API Fonnte
+                  Kirim peringatan domain dan server lewat API Fonnte
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
@@ -437,10 +397,11 @@ export default function SettingsPage() {
                 <div className="flex items-center justify-between">
                   <div>
                     <Label className="text-base font-medium">Aktifkan notifikasi WhatsApp</Label>
-                    <p className="text-sm text-muted">Terima peringatan domain lewat WhatsApp</p>
+                    <p className="text-sm text-muted">Terima peringatan lewat WhatsApp</p>
                   </div>
                   <Switch
                     checked={whatsappSettings.enabled}
+                    disabled={savedWhatsapp === null}
                     onCheckedChange={(checked) => 
                       setWhatsappSettings(prev => ({ ...prev, enabled: checked }))
                     }
@@ -455,30 +416,29 @@ export default function SettingsPage() {
                       <Input
                         id="token"
                         type="password"
-                        placeholder="Masukkan token API Fonnte kamu"
-                        value={whatsappSettings.token}
-                        onChange={(e) => 
-                          setWhatsappSettings(prev => ({ ...prev, token: e.target.value }))
-                        }
+                        autoComplete="off"
+                        placeholder={whatsappTokenSet ? 'Token sudah tersimpan. Kosongkan kalau tidak diganti' : 'Masukkan token API Fonnte kamu'}
+                        value={whatsappToken}
+                        onChange={(e) => setWhatsappToken(e.target.value)}
                       />
                       <p className="text-xs text-muted">
-                        Ambil token kamu di <a href="https://fonnte.com" target="_blank" rel="noopener noreferrer" className="text-violet hover:underline">fonnte.com</a>
+                        Ambil token kamu di <a href="https://fonnte.com" target="_blank" rel="noopener noreferrer" className="text-violet hover:underline">fonnte.com</a>. Token disimpan di server dan tidak ditampilkan lagi.
                       </p>
                     </div>
 
                     {/* Phone Number */}
                     <div className="space-y-2">
-                      <Label htmlFor="phone">Nomor WhatsApp</Label>
+                      <Label htmlFor="phone">Nomor WhatsApp tujuan</Label>
                       <Input
                         id="phone"
                         placeholder="mis. 082227097005"
-                        value={whatsappSettings.phoneNumber}
+                        value={whatsappSettings.target}
                         onChange={(e) => 
-                          setWhatsappSettings(prev => ({ ...prev, phoneNumber: e.target.value }))
+                          setWhatsappSettings(prev => ({ ...prev, target: e.target.value }))
                         }
                       />
                       <p className="text-xs text-muted">
-                        Masukkan nomor tanpa kode negara (bawaannya Indonesia +62)
+                        Tanpa kode negara (bawaannya Indonesia +62). Pisahkan dengan koma untuk beberapa nomor.
                       </p>
                     </div>
 
@@ -486,7 +446,7 @@ export default function SettingsPage() {
                     <div className="pt-4 border-t">
                       <Button
                         onClick={handleTestMessage}
-                        disabled={testLoading || !whatsappSettings.token || !whatsappSettings.phoneNumber}
+                        disabled={testLoading || !whatsappSettings.target.trim() || (!whatsappToken.trim() && !whatsappTokenSet)}
                         className="w-full"
                       >
                         {testLoading ? (
@@ -523,78 +483,34 @@ export default function SettingsPage() {
               <CardContent className="space-y-6">
                 {/* Notification Types */}
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center space-x-3">
-                      <AlertTriangle className="w-5 h-5 text-st-no" />
+                      <Clock className="w-5 h-5 text-st-no" />
                       <div>
-                        <Label className="text-base font-medium">Peringatan domain kedaluwarsa</Label>
-                        <p className="text-sm text-muted">Peringatan penting saat domain hampir kedaluwarsa</p>
+                        <Label className="text-base font-medium">Pengingat harian kedaluwarsa</Label>
+                        <p className="text-sm text-muted">Tiap hari jam 08.00 WIB, satu pesan berisi domain dan server yang mendekati kedaluwarsa</p>
                       </div>
                     </div>
                     <Switch
-                      checked={whatsappSettings.notifications.domainExpiry}
+                      checked={whatsappSettings.notifyExpiry}
                       onCheckedChange={(checked) => 
-                        setWhatsappSettings(prev => ({
-                          ...prev,
-                          notifications: { ...prev.notifications, domainExpiry: checked }
-                        }))
+                        setWhatsappSettings(prev => ({ ...prev, notifyExpiry: checked }))
                       }
                     />
                   </div>
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center space-x-3">
                       <FileSearch className="w-5 h-5 text-on-mint" />
                       <div>
-                        <Label className="text-base font-medium">Pembaruan WHOIS</Label>
-                        <p className="text-sm text-muted">Notifikasi saat data WHOIS berubah</p>
+                        <Label className="text-base font-medium">Tanggal kedaluwarsa berubah</Label>
+                        <p className="text-sm text-muted">Saat cek WHOIS menemukan tanggal baru, biasanya karena domain sudah diperpanjang</p>
                       </div>
                     </div>
                     <Switch
-                      checked={whatsappSettings.notifications.whoisUpdates}
+                      checked={whatsappSettings.notifyWhois}
                       onCheckedChange={(checked) => 
-                        setWhatsappSettings(prev => ({
-                          ...prev,
-                          notifications: { ...prev.notifications, whoisUpdates: checked }
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-3">
-                      <AlertTriangle className="w-5 h-5 text-on-peach" />
-                      <div>
-                        <Label className="text-base font-medium">Peringatan kritis</Label>
-                        <p className="text-sm text-muted">Peringatan langsung untuk masalah mendesak</p>
-                      </div>
-                    </div>
-                    <Switch
-                      checked={whatsappSettings.notifications.criticalAlerts}
-                      onCheckedChange={(checked) => 
-                        setWhatsappSettings(prev => ({
-                          ...prev,
-                          notifications: { ...prev.notifications, criticalAlerts: checked }
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-3">
-                      <Clock className="w-5 h-5 text-violet" />
-                      <div>
-                        <Label className="text-base font-medium">Laporan harian</Label>
-                        <p className="text-sm text-muted">Ringkasan harian status domain</p>
-                      </div>
-                    </div>
-                    <Switch
-                      checked={whatsappSettings.notifications.dailyReports}
-                      onCheckedChange={(checked) => 
-                        setWhatsappSettings(prev => ({
-                          ...prev,
-                          notifications: { ...prev.notifications, dailyReports: checked }
-                        }))
+                        setWhatsappSettings(prev => ({ ...prev, notifyWhois: checked }))
                       }
                     />
                   </div>
@@ -602,20 +518,23 @@ export default function SettingsPage() {
 
                 {/* Expiry Thresholds */}
                 <div className="pt-6 border-t">
-                  <h3 className="text-lg font-extrabold tracking-[-0.02em] mb-4">Batas peringatan kedaluwarsa</h3>
+                  <h3 className="text-lg font-extrabold tracking-[-0.02em] mb-1">Kapan diingatkan</h3>
+                  <p className="text-sm text-muted mb-4">
+                    Sekali pada hari ke-{whatsappSettings.thresholds.reminder} dan ke-{whatsappSettings.thresholds.warning} sebelum kedaluwarsa, lalu setiap hari mulai {whatsappSettings.thresholds.critical} hari sebelumnya sampai seminggu setelah lewat.
+                  </p>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="space-y-2">
-                      <Label htmlFor="critical">Kritis (hari)</Label>
+                      <Label htmlFor="critical">Setiap hari mulai (hari)</Label>
                       <Input
                         id="critical"
                         type="number"
                         min="1"
                         max="30"
-                        value={whatsappSettings.expiryThresholds.critical}
+                        value={whatsappSettings.thresholds.critical}
                         onChange={(e) => 
                           setWhatsappSettings(prev => ({
                             ...prev,
-                            expiryThresholds: { ...prev.expiryThresholds, critical: parseInt(e.target.value) || 7 }
+                            thresholds: { ...prev.thresholds, critical: parseInt(e.target.value) || 7 }
                           }))
                         }
                       />
@@ -628,12 +547,12 @@ export default function SettingsPage() {
                         id="warning"
                         type="number"
                         min="1"
-                        max="90"
-                        value={whatsappSettings.expiryThresholds.warning}
+                        max="180"
+                        value={whatsappSettings.thresholds.warning}
                         onChange={(e) => 
                           setWhatsappSettings(prev => ({
                             ...prev,
-                            expiryThresholds: { ...prev.expiryThresholds, warning: parseInt(e.target.value) || 30 }
+                            thresholds: { ...prev.thresholds, warning: parseInt(e.target.value) || 30 }
                           }))
                         }
                       />
@@ -641,23 +560,39 @@ export default function SettingsPage() {
                     </div>
                     
                     <div className="space-y-2">
-                      <Label htmlFor="reminder">Pengingat (hari)</Label>
+                      <Label htmlFor="reminder">Pengingat awal (hari)</Label>
                       <Input
                         id="reminder"
                         type="number"
                         min="1"
                         max="365"
-                        value={whatsappSettings.expiryThresholds.reminder}
+                        value={whatsappSettings.thresholds.reminder}
                         onChange={(e) => 
                           setWhatsappSettings(prev => ({
                             ...prev,
-                            expiryThresholds: { ...prev.expiryThresholds, reminder: parseInt(e.target.value) || 90 }
+                            thresholds: { ...prev.thresholds, reminder: parseInt(e.target.value) || 90 }
                           }))
                         }
                       />
                       <Badge variant="outline" className="text-xs">Info</Badge>
                     </div>
                   </div>
+                </div>
+
+                {/* Preview of today's reminder */}
+                <div className="pt-6 border-t space-y-3">
+                  <Button variant="outline" onClick={handlePreviewReminder} disabled={previewLoading}>
+                    {previewLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <FileSearch className="w-4 h-4 mr-2" />}
+                    Lihat pesan pengingat hari ini
+                  </Button>
+                  <p className="text-xs text-muted">Memakai batas yang sudah disimpan. Tidak ada pesan yang dikirim.</p>
+                  {reminderPreview && (
+                    reminderPreview.message ? (
+                      <pre className="whitespace-pre-wrap rounded-lg bg-muted/10 border p-4 text-sm font-sans">{reminderPreview.message}</pre>
+                    ) : (
+                      <p className="text-sm text-muted">Hari ini tidak ada domain atau server yang perlu diingatkan.</p>
+                    )
+                  )}
                 </div>
               </CardContent>
             </Card>

@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
-import { UserRole, UserStatus } from '@prisma/client'
+import { Prisma } from '@prisma/client'
+import { ActivityLogger } from '@/lib/activity-logger'
+import { isUserRole, isUserStatus, LAST_ADMIN_ERROR, wouldRemoveLastAdmin } from '@/lib/user-guards'
 import bcrypt from 'bcryptjs'
 
 // GET /api/users/[id] - Get user by ID
@@ -98,7 +100,8 @@ export async function PUT(
     }
 
     const body = await request.json()
-    const { name, email, role, status, password, currentPassword } = body
+    const { name, role, status, password, currentPassword } = body
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() || undefined : undefined
 
     // Check if user exists
     const existingUser = await prisma.user.findUnique({
@@ -107,7 +110,8 @@ export async function PUT(
         id: true,
         email: true,
         passwordHash: true,
-        role: true
+        role: true,
+        status: true
       }
     })
 
@@ -119,7 +123,7 @@ export async function PUT(
     }
 
     // Prepare update data
-    const updateData: any = {}
+    const updateData: Prisma.UserUpdateInput = {}
 
     // Name can be updated by admin or own profile
     if (name !== undefined) {
@@ -154,15 +158,33 @@ export async function PUT(
     // Role and status can only be updated by admin
     if (isAdmin) {
       if (role !== undefined) {
-        updateData.role = role as UserRole
+        if (!isUserRole(role)) {
+          return NextResponse.json({ success: false, error: 'Peran tidak valid' }, { status: 400 })
+        }
+        updateData.role = role
       }
       if (status !== undefined) {
-        updateData.status = status as UserStatus
+        if (!isUserStatus(status)) {
+          return NextResponse.json({ success: false, error: 'Status tidak valid' }, { status: 400 })
+        }
+        updateData.status = status
+      }
+
+      const next = {
+        role: isUserRole(role) ? role : existingUser.role,
+        status: isUserStatus(status) ? status : existingUser.status,
+      }
+      if (await wouldRemoveLastAdmin(existingUser, next)) {
+        return NextResponse.json({ success: false, error: LAST_ADMIN_ERROR }, { status: 400 })
       }
     }
 
     // Password update
     if (password) {
+      if (typeof password !== 'string' || password.length < 6) {
+        return NextResponse.json({ success: false, error: 'Kata sandi minimal 6 karakter' }, { status: 400 })
+      }
+
       // If updating own profile, require current password
       if (isOwnProfile && !isAdmin) {
         if (!currentPassword) {
@@ -205,7 +227,7 @@ export async function PUT(
       }
     })
 
-    // console.log(`✅ User updated successfully: ${user.name} (${user.email})`)
+    await ActivityLogger.userUpdated(session.user.id, user.email, user.id)
 
     return NextResponse.json({
       success: true,
@@ -260,7 +282,8 @@ export async function DELETE(
         id: true,
         name: true,
         email: true,
-        role: true
+        role: true,
+        status: true
       }
     })
 
@@ -271,12 +294,16 @@ export async function DELETE(
       )
     }
 
+    if (await wouldRemoveLastAdmin(existingUser, null)) {
+      return NextResponse.json({ success: false, error: LAST_ADMIN_ERROR }, { status: 400 })
+    }
+
     // Delete user (cascade will handle related records)
     await prisma.user.delete({
       where: { id }
     })
 
-    // console.log(`✅ User deleted successfully: ${existingUser.name} (${existingUser.email})`)
+    await ActivityLogger.userDeleted(session.user.id, existingUser.email)
 
     return NextResponse.json({
       success: true,

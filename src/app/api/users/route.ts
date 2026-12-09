@@ -1,28 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { requireAdmin } from '@/lib/permissions'
 import { prisma } from '@/lib/prisma'
-import { UserRole, UserStatus } from '@prisma/client'
+import { Prisma, UserStatus } from '@prisma/client'
+import { ActivityLogger } from '@/lib/activity-logger'
+import { isUserRole, isUserStatus } from '@/lib/user-guards'
 import bcrypt from 'bcryptjs'
 
 // GET /api/users - List all users with optional filtering
+// Columns the user list may be sorted by
+const USER_SORT_FIELDS = ['createdAt', 'name', 'email', 'role', 'status', 'lastLoginAt'] as const
+
 export async function GET(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json(
-        { success: false, error: 'Kamu perlu masuk dulu' },
-        { status: 401 }
-      )
-    }
-
     // Only ADMIN can view users
-    if (session.user.role !== 'ADMIN') {
-      return NextResponse.json(
-        { success: false, error: 'Kamu nggak punya akses untuk ini' },
-        { status: 403 }
-      )
+    const { error: authError } = await requireAdmin()
+    if (authError) {
+      return authError
     }
 
     const { searchParams } = new URL(request.url)
@@ -32,36 +25,26 @@ export async function GET(request: NextRequest) {
     const sortBy = searchParams.get('sortBy') || 'createdAt'
     const sortOrder = searchParams.get('sortOrder') || 'desc'
     
-    // Build where clause
-    const where: any = {}
+    const where: Prisma.UserWhereInput = {}
     
-    if (role) {
-      where.role = role as UserRole
+    if (isUserRole(role)) {
+      where.role = role
     }
     
-    if (status) {
-      where.status = status as UserStatus
+    if (isUserStatus(status)) {
+      where.status = status
     }
     
     // SQLite/D1 LIKE is already case-insensitive for ASCII; Prisma rejects `mode` on SQLite
     if (search) {
       where.OR = [
-        {
-          name: {
-            contains: search
-          }
-        },
-        {
-          email: {
-            contains: search
-          }
-        }
+        { name: { contains: search } },
+        { email: { contains: search } }
       ]
     }
     
-    // Build orderBy clause
-    const orderBy: any = {}
-    orderBy[sortBy] = sortOrder
+    const sortField = USER_SORT_FIELDS.includes(sortBy as typeof USER_SORT_FIELDS[number]) ? sortBy : 'createdAt'
+    const orderBy = { [sortField]: sortOrder === 'asc' ? 'asc' : 'desc' } as Prisma.UserOrderByWithRelationInput
     
     const users = await prisma.user.findMany({
       where,
@@ -129,25 +112,16 @@ export async function GET(request: NextRequest) {
 // POST /api/users - Create new user
 export async function POST(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json(
-        { success: false, error: 'Kamu perlu masuk dulu' },
-        { status: 401 }
-      )
-    }
-
     // Only ADMIN can create users
-    if (session.user.role !== 'ADMIN') {
-      return NextResponse.json(
-        { success: false, error: 'Kamu nggak punya akses untuk ini' },
-        { status: 403 }
-      )
+    const { session, error: authError } = await requireAdmin()
+    if (authError) {
+      return authError
     }
 
     const body = await request.json()
-    const { name, email, role, status, password } = body
+    const { name, role, status, password } = body
+    // Sign-in looks emails up in lower case, so store them that way
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
 
     // Validation
     if (!name || !email || !role || !password) {
@@ -155,6 +129,14 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Nama, email, peran, dan kata sandi wajib diisi' },
         { status: 400 }
       )
+    }
+
+    if (!isUserRole(role) || (status !== undefined && !isUserStatus(status))) {
+      return NextResponse.json({ success: false, error: 'Peran atau status tidak valid' }, { status: 400 })
+    }
+
+    if (typeof password !== 'string' || password.length < 6) {
+      return NextResponse.json({ success: false, error: 'Kata sandi minimal 6 karakter' }, { status: 400 })
     }
 
     // Check if email already exists
@@ -177,8 +159,8 @@ export async function POST(request: NextRequest) {
       data: {
         name,
         email,
-        role: role as UserRole,
-        status: (status as UserStatus) || 'ACTIVE',
+        role,
+        status: isUserStatus(status) ? status : UserStatus.ACTIVE,
         passwordHash
       },
       select: {
@@ -192,7 +174,7 @@ export async function POST(request: NextRequest) {
       }
     })
 
-    // console.log(`✅ User created successfully: ${user.name} (${user.email})`)
+    await ActivityLogger.userCreated(session.user.id, user.email, user.id)
 
     return NextResponse.json({
       success: true,

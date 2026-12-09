@@ -4,20 +4,23 @@ A comprehensive domain management web application built with Next.js that centra
 
 ## Features
 
-- **Domain Management**: Add, update, and delete domain records with renewal prices and notes
-- **WHOIS Integration**: Automatic WHOIS lookups using multiple RDAP providers with retry logic
-- **Expiry Tracking**: Real-time monitoring of domain expiry dates with visual alerts
-- **Batch Processing**: Handle multiple domains efficiently with bulk operations
-- **Dashboard**: Comprehensive overview with filtering and search capabilities
-- **Caching**: Smart caching system to reduce API calls and improve performance
+- **Domains, servers and websites**: track domains with renewal prices and notes, the VPS/hosting they point to,
+  and the websites (including subdomains) that run on them
+- **WHOIS via RDAP**: lookups go to each registry's own RDAP server (from IANA's bootstrap registry), with rdap.org as fallback
+- **Expiry tracking**: days to expiry in Indonesian (WIB) calendar days, with dashboard stats and filters
+- **Bulk actions**: add, refresh WHOIS, assign to a server or delete many domains at once
+- **Roles**: ADMIN (everything), STAFF (manage domains, servers and websites), FINANCE (read-only)
+- **WhatsApp reminders**: a daily message at 08:00 WIB about domains and servers close to expiry, through Fonnte
+- **Activity log** of sign-ins and changes
 
 ## Tech Stack
 
-- **Frontend**: Next.js 15 + TypeScript + Tailwind CSS + shadcn/ui
+- **Frontend**: Next.js 15 + TypeScript + Tailwind CSS + shadcn/ui + TanStack Query
 - **Backend**: Next.js API Routes + Prisma ORM
 - **Database**: Cloudflare D1 (SQLite)
-- **RDAP Providers**: Verisign, IDNIC, Neustar, Afilias, PIR
-- **Deployment**: Cloudflare Workers (OpenNext)
+- **Auth**: NextAuth (email + password, JWT sessions re-checked against the database), optional Cloudflare Turnstile
+- **Deployment**: Cloudflare Workers (OpenNext) with a daily Cron Trigger
+- **Tests**: Vitest (`npm test`)
 
 ## Quick Start
 
@@ -59,56 +62,60 @@ A comprehensive domain management web application built with Next.js that centra
 
 ## API Endpoints
 
-### Domain Management
-- `GET /api/domains` - List domains with filtering
-- `POST /api/domains` - Add new domain with WHOIS lookup
-- `GET /api/domains/[id]` - Get domain details
-- `PUT /api/domains/[id]` - Update domain
-- `DELETE /api/domains/[id]` - Delete domain
+All routes need a signed-in user unless noted. Writes need ADMIN or STAFF; user and settings routes need ADMIN.
 
-### WHOIS Operations
-- `POST /api/whois` - Single domain WHOIS lookup
-- `POST /api/whois/batch` - Batch domain processing
+### Domains
+- `GET /api/domains` - List domains with stats. Filters: `search` (domain, registrar, notes), `expiring=N` (0–N days),
+  `expiringAfter=N`, `status`, `registrar`, `sortBy`, `sortOrder`. Add `page` (+ `pageSize`, max 100) for one page plus
+  `total` and `matching` (ids of every match, for bulk select); the Domains page and dashboard use this
+- `POST /api/domains` - Add a domain and look up its WHOIS
+- `GET|PUT|DELETE /api/domains/[id]` - Details, update price/notes (only fields sent change), delete
+- `POST /api/domains/[id]/update-whois` - Refresh WHOIS
+- `POST|DELETE /api/domains/[id]/assign-server` - Point a domain at a server, or unassign it
 
-## Database Schema
+### WHOIS
+- `POST /api/whois` - Single lookup (cached 24 hours)
+- `POST /api/whois/batch` - Up to 100 domains
 
-### Domains Table
-- `id` - Unique identifier
-- `domain` - Domain name (unique)
-- `renewal_price` - Annual renewal cost
-- `notes` - Optional notes
-- `registrar` - From WHOIS data
-- `created_date` - From WHOIS data
-- `expiry_date` - From WHOIS data
-- `status` - Domain status
-- `days_to_expiry` - Calculated field
-- `last_checked` - Last WHOIS check
+### Notifications
+- `GET|PUT /api/settings/whatsapp` - WhatsApp settings (the Fonnte token is write-only)
+- `POST /api/notifications/whatsapp` - Send a test message
+- `GET|POST /api/cron/expiry-reminders` - Daily reminder. The Cron Trigger calls it with a token derived from
+  `NEXTAUTH_SECRET`; an admin can `GET` it to preview today's message without sending
 
-### WHOIS Cache Table
-- `id` - Unique identifier
-- `domain` - Domain name
-- `whois_data` - Raw RDAP JSON response
-- `cached_at` - Cache timestamp
+## WHOIS (RDAP)
 
-## RDAP Providers
+`src/lib/rdap.ts` reads IANA's RDAP bootstrap (`https://data.iana.org/rdap/dns.json`, cached per Worker for a day)
+to find each TLD's registry server, e.g. `.com` → Verisign, `.id`/`.co.id` → PANDI. TLDs without an entry go to
+`https://rdap.org/`. A 404 from the registry means the domain is not registered and is not retried.
 
-The application uses multiple RDAP providers for comprehensive domain coverage:
+## WhatsApp reminders
 
-- **Verisign**: .com, .cc domains
-- **IDNIC**: .id domains
-- **Neustar**: .biz domains
-- **Afilias**: .info, .org domains
-- **PIR**: .org domains
-- **Fallback providers**: Generic RDAP endpoints
+Admins set them up in Settings → WhatsApp and Settings → Notifications:
+- A Fonnte token and one or more target numbers (comma-separated).
+- **Daily reminder** (08:00 WIB): one message listing domains and servers that expire in exactly the "reminder" or
+  "warning" number of days, daily within the "critical" window, and for a week after they expire. Before sending,
+  WHOIS is refreshed for domains in the warning window (up to 10 per run), so a renewed domain drops off the list.
+- **Expiry date changed**: a message when a WHOIS refresh finds a new expiry date (usually a renewal).
+
+The schedule is `triggers.crons` in `wrangler.jsonc`; `worker.ts` wraps the OpenNext worker and adds the `scheduled` handler.
+
+## Security notes
+
+- Server and website passwords are stored encrypted (AES-256-GCM, `src/lib/secret-box.ts`) with a key derived from
+  `NEXTAUTH_SECRET`. Only ADMIN and STAFF receive them; FINANCE never does. Passwords saved before encryption are
+  encrypted the next time the Servers or Websites list is loaded. **Changing `NEXTAUTH_SECRET` makes stored passwords
+  unreadable** (they show as empty and have to be entered again), and also signs everyone out.
+- Sessions are re-checked against the database on every request: suspending, deleting or changing a user's role
+  takes effect immediately.
+- There is always at least one active ADMIN: the last one can't be demoted, suspended or deleted.
+- The activity log is written only by the API routes; there is no endpoint to add entries.
 
 ## Features Roadmap
 
-- [ ] User authentication and role-based access
-- [ ] Email notifications for expiring domains
+- [ ] Email notifications
 - [ ] Registrar API integration for auto-renewal
-- [ ] CSV/Excel export functionality
-- [ ] Advanced analytics and reporting
-- [ ] Mobile application
+- [ ] CSV/Excel export
 - [ ] Webhook integrations
 
 ## Development
@@ -117,23 +124,29 @@ The application uses multiple RDAP providers for comprehensive domain coverage:
 ```
 src/
 ├── app/
+│   ├── (app)/          # Signed-in pages: dashboard, domains, servers, websites, users, settings
 │   ├── api/            # API routes
-│   ├── globals.css     # Global styles
-│   ├── layout.tsx      # Root layout
-│   └── page.tsx        # Dashboard page
-├── components/
-│   └── ui/             # UI components
+│   └── auth/           # Sign-in and sign-up
+├── components/         # App components; ui/ holds the shadcn/ui primitives
+├── hooks/
 ├── lib/
-│   ├── prisma.ts       # Database client
-│   ├── rdap.ts         # WHOIS service
-│   └── utils.ts        # Utilities
-└── prisma/
-    └── schema.prisma   # Database schema
+│   ├── auth.ts         # NextAuth options
+│   ├── permissions.ts  # requireSession / requireManager / requireAdmin
+│   ├── rdap.ts         # WHOIS lookups
+│   ├── domain-whois.ts # Storing lookups on domains
+│   ├── expiry*.ts      # Day counting and the reminder message
+│   ├── whatsapp.ts     # Fonnte + WhatsApp settings
+│   └── __tests__/      # Vitest unit tests
+prisma/schema.prisma    # Data model (D1/SQLite)
+migrations/             # SQL migrations applied with wrangler
+worker.ts               # Worker entry: OpenNext handler + Cron Trigger
 ```
 
 ### Key Commands
 ```bash
 npm run dev          # Start development server
+npm test             # Unit tests
+npm run lint         # ESLint
 npm run build        # Build for production
 npm run preview      # Run the production Worker locally (http://localhost:8787)
 npm run db:migrate:local    # Apply migrations/ to the local D1 database
@@ -198,6 +211,10 @@ To try the Worker locally, copy `.dev.vars.example` to `.dev.vars` and run `npm 
 
 Password hashing (login, password changes) uses more CPU than the Workers Free plan allows per request, so plan on
 Workers Paid.
+
+The daily reminder runs from the Cron Trigger in `wrangler.jsonc`. To try it locally, run `npm run preview` and open
+`http://localhost:8787/cdn-cgi/handler/scheduled`, or sign in as an admin and use "Lihat pesan pengingat hari ini" in
+Settings → Notifications.
 
 ## Contributing
 

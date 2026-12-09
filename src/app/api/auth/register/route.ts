@@ -16,7 +16,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     // Role is intentionally not read from the body: self-registration must never
     // grant elevated access. Admins change roles via /api/users/[id].
-    const { name, email, password } = body
+    const { name, password } = body
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
 
     // Validate required fields
     if (!name || !email || !password) {
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
     const user = await prisma.user.create({
       data: {
         name,
-        email: email.toLowerCase(),
+        email,
         passwordHash,
         role: UserRole.STAFF
       },
@@ -81,7 +82,7 @@ export async function POST(request: NextRequest) {
       data: user,
       message: 'Akun berhasil dibuat'
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error creating user:', error)
     return NextResponse.json({
       success: false,

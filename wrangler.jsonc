@@ -3,7 +3,8 @@
   "name": "assetdev",
   // NAON LABS. The Diurusin ID deployment lives under "env.diurusin" below
   "account_id": "7f5c79c19bc6cb7cbda4500d1e5b615e",
-  "main": ".open-next/worker.js",
+  // worker.ts wraps .open-next/worker.js and adds the daily Cron Trigger below
+  "main": "worker.ts",
   "compatibility_date": "2026-10-20",
   // nodejs_compat is required by OpenNext; global_fetch_strictly_public lets the app call RDAP servers
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
@@ -33,6 +34,10 @@
   "observability": {
     "enabled": true
   },
+  // Daily WhatsApp expiry reminder at 08:00 WIB (01:00 UTC); handled by `scheduled` in worker.ts
+  "triggers": {
+    "crons": ["0 1 * * *"]
+  },
   "env": {
     // Separate deployment on the Diurusin ID account, with its own empty database.
     // Deploy with `npm run deploy:diurusin`; migrate with `npm run db:migrate:diurusin`
@@ -54,6 +59,9 @@
           "migrations_dir": "migrations"
         }
       ],
+      "triggers": {
+        "crons": ["0 1 * * *"]
+      },
       "vars": {
         // Replace with the custom domain once it is attached to the Worker
         "NEXTAUTH_URL": "https://whoisx.anggiadiputra.workers.dev"

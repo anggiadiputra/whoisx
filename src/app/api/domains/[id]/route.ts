@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { lookupDomain } from '@/lib/rdap'
-import { requireManager } from '@/lib/permissions'
+import { requireManager, requireSession, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
+import { Prisma, UserRole } from '@prisma/client'
+import { daysUntil } from '@/lib/expiry'
+import { parseNotes, parseRenewalPrice } from '@/lib/domain-input'
+import { replaceWhoisCache, whoisDomainFields } from '@/lib/domain-whois'
+import { ActivityLogger } from '@/lib/activity-logger'
 
 // GET /api/domains/[id] - Get domain details
 export async function GET(
@@ -9,6 +14,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { error: authError } = await requireSession()
+    if (authError) {
+      return authError
+    }
+
     const { id } = await params
     const domain = await prisma.domain.findUnique({
       where: { id },
@@ -29,22 +39,14 @@ export async function GET(
       }, { status: 404 })
     }
     
-    // Calculate days to expiry
-    let daysToExpiry = null
-    if (domain.expiryDate) {
-      const now = new Date()
-      const diffTime = domain.expiryDate.getTime() - now.getTime()
-      daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    }
-    
     return NextResponse.json({
       success: true,
       data: {
         ...domain,
-        daysToExpiry
+        daysToExpiry: daysUntil(domain.expiryDate)
       }
-    })
-  } catch (error: any) {
+    }, { headers: { 'Cache-Control': PRIVATE_CACHE_CONTROL } })
+  } catch (error) {
     console.error('Error fetching domain:', error)
     return NextResponse.json({
       success: false,
@@ -53,21 +55,25 @@ export async function GET(
   }
 }
 
-// PUT /api/domains/[id] - Update domain
+// PUT /api/domains/[id] - Update renewal price and notes; only the fields sent are changed
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     // Only ADMIN and STAFF can update domains
-    const { error } = await requireManager()
+    const { session, error } = await requireManager()
     if (error) {
       return error
     }
 
     const { id } = await params
     const body = await request.json()
-    const { renewalPrice, notes, refreshWhois } = body
+
+    const price = parseRenewalPrice(body.renewalPrice)
+    if (!price.ok) {
+      return NextResponse.json({ success: false, error: price.error }, { status: 400 })
+    }
     
     // Check if domain exists
     const existingDomain = await prisma.domain.findUnique({
@@ -81,40 +87,18 @@ export async function PUT(
       }, { status: 404 })
     }
     
-    let updateData: any = {
-      renewalPrice: renewalPrice ? parseFloat(renewalPrice) : null,
-      notes
+    let updateData: Prisma.DomainUpdateInput = {
+      ...(price.value !== undefined && { renewalPrice: price.value }),
+      ...(body.notes !== undefined && { notes: parseNotes(body.notes) }),
     }
     
-    // If refreshWhois is requested, perform new WHOIS lookup
-    if (refreshWhois) {
-      // console.log(`Refreshing WHOIS data for ${existingDomain.domain}`)
+    // Optionally refresh WHOIS in the same request
+    if (body.refreshWhois) {
       const whoisResult = await lookupDomain(existingDomain.domain)
-      
       if (whoisResult.success && whoisResult.data) {
-        updateData = {
-          ...updateData,
-          registrar: whoisResult.data.registrar,
-          createdDate: whoisResult.data.createdDate,
-          expiryDate: whoisResult.data.expiryDate,
-          daysToExpiry: whoisResult.data.daysToExpiry,
-          lastChecked: new Date()
-        }
-        
-        // Update cache
+        updateData = { ...updateData, ...whoisDomainFields(whoisResult.data) }
         if (whoisResult.rawData) {
-          // Delete old cache entries
-          await prisma.whoisCache.deleteMany({
-            where: { domain: existingDomain.domain }
-          })
-          
-          // Create new cache entry
-          await prisma.whoisCache.create({
-            data: {
-              domain: existingDomain.domain,
-              whoisData: whoisResult.rawData as any
-            }
-          })
+          await replaceWhoisCache(existingDomain.domain, whoisResult.rawData)
         }
       }
     }
@@ -132,22 +116,16 @@ export async function PUT(
       }
     })
     
-    // Calculate days to expiry
-    let daysToExpiry = null
-    if (updatedDomain.expiryDate) {
-      const now = new Date()
-      const diffTime = updatedDomain.expiryDate.getTime() - now.getTime()
-      daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    }
-    
+    await ActivityLogger.domainUpdated(session.user.id, updatedDomain.domain, updatedDomain.id)
+
     return NextResponse.json({
       success: true,
       data: {
         ...updatedDomain,
-        daysToExpiry
+        daysToExpiry: daysUntil(updatedDomain.expiryDate)
       }
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error updating domain:', error)
     return NextResponse.json({
       success: false,
@@ -163,7 +141,7 @@ export async function DELETE(
 ) {
   try {
     // Only ADMIN and STAFF can delete domains
-    const { error } = await requireManager()
+    const { session, error } = await requireManager()
     if (error) {
       return error
     }
@@ -171,26 +149,36 @@ export async function DELETE(
     const { id } = await params
     // Check if domain exists
     const existingDomain = await prisma.domain.findUnique({
-      where: { id }
+      where: { id },
+      include: { _count: { select: { websites: true } } }
     })
-    
+
     if (!existingDomain) {
       return NextResponse.json({
         success: false,
         error: 'Domain tidak ditemukan'
       }, { status: 404 })
     }
-    
+
+    // Deleting a domain also deletes its websites (cascade), and only ADMIN may delete websites
+    if (existingDomain._count.websites > 0 && session.user.role !== UserRole.ADMIN) {
+      return NextResponse.json({
+        success: false,
+        error: `Domain ini masih dipakai ${existingDomain._count.websites} website. Hapus website-nya dulu atau minta admin.`
+      }, { status: 403 })
+    }
+
     // Delete domain (cascade will handle whois_cache)
     await prisma.domain.delete({
       where: { id }
     })
+    await ActivityLogger.domainDeleted(session.user.id, existingDomain.domain)
     
     return NextResponse.json({
       success: true,
       message: 'Domain dihapus'
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error deleting domain:', error)
     return NextResponse.json({
       success: false,

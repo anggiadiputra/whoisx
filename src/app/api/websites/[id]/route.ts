@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { presentCredentials } from '@/lib/credentials'
+import { encryptSecret } from '@/lib/secret-box'
+import { ActivityLogger } from '@/lib/activity-logger'
 import { WebsiteStatus } from '@prisma/client'
-import { withoutPassword, PRIVATE_CACHE_CONTROL } from '@/lib/permissions'
+import { PRIVATE_CACHE_CONTROL, requireManager, requireAdmin } from '@/lib/permissions'
 import { normalizeSubdomain, websiteAddress } from '@/lib/subdomain'
 import { websiteInclude, resolveServerId } from '@/lib/website-server'
 
@@ -32,7 +35,7 @@ export async function GET(
 
     return NextResponse.json({
       success: true,
-      website: withoutPassword(website, session.user.role)
+      website: await presentCredentials(website, session.user.role)
     }, { headers: { 'Cache-Control': PRIVATE_CACHE_CONTROL } })
 
   } catch (error) {
@@ -50,16 +53,10 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN and STAFF can update websites
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN' && userRole !== 'STAFF') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN and STAFF can update websites
+    const { session, error: authError } = await requireManager()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -129,7 +126,7 @@ export async function PUT(
         domainId,
         subdomain: subdomain.value,
         username: body.username?.trim() || existingWebsite.username,
-        password: body.password?.trim() || existingWebsite.password,
+        password: body.password?.trim() ? await encryptSecret(body.password.trim()) : existingWebsite.password,
         cms: body.cms?.trim() || existingWebsite.cms,
         description: body.description?.trim() || existingWebsite.description,
         notes: body.notes?.trim() || existingWebsite.notes,
@@ -141,12 +138,12 @@ export async function PUT(
       include: websiteInclude
     })
 
-    // console.log('✅ Website updated successfully:', updatedWebsite.siteName)
+    await ActivityLogger.websiteUpdated(session.user.id, updatedWebsite.siteName, updatedWebsite.id)
 
     return NextResponse.json({
       success: true,
       message: 'Website diperbarui',
-      website: updatedWebsite
+      website: await presentCredentials(updatedWebsite, session.user.role)
     })
 
   } catch (error) {
@@ -164,16 +161,10 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(authOptions)
-    
-    if (!session?.user) {
-      return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-    }
-
-    // Check permissions - only ADMIN can delete websites
-    const userRole = (session.user as any)?.role
-    if (userRole !== 'ADMIN') {
-      return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
+    // Only ADMIN can delete websites
+    const { session, error: authError } = await requireAdmin()
+    if (authError) {
+      return authError
     }
 
     const { id } = await params
@@ -192,7 +183,7 @@ export async function DELETE(
       where: { id }
     })
 
-    // console.log('✅ Website deleted successfully:', website.siteName)
+    await ActivityLogger.websiteDeleted(session.user.id, website.siteName)
 
     return NextResponse.json({
       success: true,

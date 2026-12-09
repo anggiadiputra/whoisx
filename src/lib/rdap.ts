@@ -1,4 +1,8 @@
-import axios, { AxiosResponse } from 'axios'
+// RDAP (the JSON successor of WHOIS) lookups. Which server answers for a TLD comes from
+// IANA's bootstrap registry, so registry moves (e.g. .id to PANDI, .org to PIR's new host)
+// need no code change. rdap.org, a public redirector, covers TLDs missing from it.
+
+import { daysUntil } from '@/lib/expiry'
 
 export interface RDAPResponse {
   objectClassName: string
@@ -20,6 +24,8 @@ export interface RDAPResponse {
       type: string
       identifier: string
     }>
+    // vCard (jCard) array: ["vcard", [[name, params, type, value], ...]]
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     vcardArray?: any[]
     links?: Array<{
       value: string
@@ -34,12 +40,6 @@ export interface RDAPResponse {
   notices?: Array<{
     title: string
     description: string[]
-    links?: Array<{
-      value: string
-      rel: string
-      href: string
-      type: string
-    }>
   }>
 }
 
@@ -49,328 +49,218 @@ export interface ProcessedWhoisData {
   createdDate?: Date
   expiryDate?: Date
   updatedDate?: Date
-  status?: string
   nameservers?: string[]
   daysToExpiry?: number
-  
-  // WHOIS fields (removed only registrar_abuse_email, registrar_abuse_phone, registrar_url)
   domainStatus?: string
   dnssecStatus?: string
   registrarWhoisServer?: string
 }
 
-// RDAP Provider configurations
-const RDAP_PROVIDERS = [
-  {
-    name: 'Verisign COM',
-    baseUrl: 'https://rdap.verisign.com/com/v1/domain/',
-    tlds: ['com']
-  },
-  {
-    name: 'Verisign CC',
-    baseUrl: 'https://rdap.verisign.com/cc/v1/domain/',
-    tlds: ['cc']
-  },
-  {
-    name: 'IDNIC',
-    baseUrl: 'https://rdap.idnic.id/rdap/domain/',
-    tlds: ['id']
-  },
-  {
-    name: 'Neustar',
-    baseUrl: 'https://rdap.neustar.biz/rdap/domain/',
-    tlds: ['biz']
-  },
-  {
-    name: 'Afilias',
-    baseUrl: 'https://rdap.afilias.net/rdap/domain/',
-    tlds: ['info', 'org']
-  },
-  {
-    name: 'PIR',
-    baseUrl: 'https://rdap.pir.org/rdap/domain/',
-    tlds: ['org']
+export interface LookupResult {
+  success: boolean
+  data?: ProcessedWhoisData
+  rawData?: RDAPResponse
+  error?: string
+  provider?: string
+}
+
+const BOOTSTRAP_URL = 'https://data.iana.org/rdap/dns.json'
+const FALLBACK_BASE_URL = 'https://rdap.org/'
+const BOOTSTRAP_TTL_MS = 24 * 60 * 60 * 1000
+const REQUEST_TIMEOUT_MS = 8000
+const MAX_ATTEMPTS = 2
+
+// Kept per Worker isolate; a failed fetch is retried on the next lookup
+let bootstrap: { services: Map<string, string[]>; fetchedAt: number } | null = null
+
+async function loadBootstrap(): Promise<Map<string, string[]> | null> {
+  if (bootstrap && Date.now() - bootstrap.fetchedAt < BOOTSTRAP_TTL_MS) {
+    return bootstrap.services
   }
-]
-
-// Generic fallback providers for other TLDs
-const FALLBACK_PROVIDERS = [
-  'https://rdap.org/domain/',
-  'https://rdap.apnic.net/domain/',
-  'https://rdap.arin.net/registry/domain/'
-]
-
-class RDAPError extends Error {
-  constructor(
-    message: string,
-    public statusCode?: number,
-    public provider?: string,
-    public domain?: string
-  ) {
-    super(message)
-    this.name = 'RDAPError'
+  try {
+    const response = await fetch(BOOTSTRAP_URL, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const json = (await response.json()) as { services: [string[], string[]][] }
+    bootstrap = { services: parseBootstrap(json), fetchedAt: Date.now() }
+    return bootstrap.services
+  } catch (error) {
+    console.error('RDAP bootstrap unavailable, using rdap.org:', error)
+    return bootstrap?.services ?? null
   }
 }
 
-/**
- * Get TLD from domain name
- */
-function getTLD(domain: string): string {
-  const parts = domain.toLowerCase().split('.')
-  return parts[parts.length - 1]
-}
-
-/**
- * Validate domain format
- */
-function validateDomain(domain: string): boolean {
-  const domainRegex = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9](?:\.[a-zA-Z]{2,})+$/
-  return domainRegex.test(domain)
-}
-
-/**
- * Get appropriate RDAP providers for a domain based on TLD
- */
-function getProviders(domain: string): string[] {
-  const tld = getTLD(domain)
-  const providers: string[] = []
-  
-  // Find TLD-specific providers
-  RDAP_PROVIDERS.forEach(provider => {
-    if (provider.tlds.includes(tld)) {
-      providers.push(provider.baseUrl)
+/** IANA's dns.json → TLD (or suffix) → base URLs */
+export function parseBootstrap(json: { services: [string[], string[]][] }): Map<string, string[]> {
+  const services = new Map<string, string[]>()
+  for (const [suffixes, urls] of json.services) {
+    for (const suffix of suffixes) {
+      services.set(suffix.toLowerCase(), urls.map(url => (url.endsWith('/') ? url : `${url}/`)))
     }
-  })
-  
-  // Add fallback providers
-  providers.push(...FALLBACK_PROVIDERS)
-  
-  return providers
+  }
+  return services
 }
 
-/**
- * Make HTTP request with timeout and retry logic
- */
-async function makeRequest(url: string, retries = 3, delay = 1000): Promise<AxiosResponse<RDAPResponse>> {
-  for (let attempt = 1; attempt <= retries; attempt++) {
+/** Base URLs to ask for a domain: the longest matching suffix from the bootstrap, then rdap.org */
+export function rdapBaseUrls(domain: string, services: Map<string, string[]> | null): string[] {
+  const labels = domain.toLowerCase().split('.')
+  const urls: string[] = []
+  if (services) {
+    // "shop.co.id" tries "co.id", then "id"
+    for (let i = 1; i < labels.length; i++) {
+      const match = services.get(labels.slice(i).join('.'))
+      if (match) {
+        // Prefer https when a registry lists both
+        urls.push(...[...match].sort((a, b) => Number(b.startsWith('https')) - Number(a.startsWith('https'))).slice(0, 1))
+        break
+      }
+    }
+  }
+  urls.push(FALLBACK_BASE_URL)
+  return urls
+}
+
+const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
+const TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/
+
+/** Host-name check for a registrable domain: letters, digits and hyphens per label, alphabetic or IDN (xn--) TLD */
+export function validateDomain(domain: string): boolean {
+  const value = domain.trim().toLowerCase()
+  if (!value || value.length > 253) return false
+  const labels = value.split('.')
+  if (labels.length < 2) return false
+  const tld = labels[labels.length - 1]
+  return TLD.test(tld) && labels.slice(0, -1).every(label => LABEL.test(label))
+}
+
+class NotFoundError extends Error {}
+
+/** GET with a timeout. 404 is final; network errors, 429 and 5xx are retried once. */
+async function fetchRdap(url: string): Promise<RDAPResponse> {
+  let lastError: unknown
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const response = await axios.get<RDAPResponse>(url, {
-        // fetch works on both Node and Cloudflare Workers (the default http adapter is Node-only)
-        adapter: 'fetch',
-        timeout: 10000,
-        headers: {
-          'User-Agent': 'Domain-Manager/1.0',
-          'Accept': 'application/rdap+json, application/json'
-        }
+      const response = await fetch(url, {
+        headers: { Accept: 'application/rdap+json, application/json' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
-      
-      return response
-    } catch (error: any) {
-      console.error(`RDAP request attempt ${attempt} failed for ${url}:`, error.message)
-      
-      if (attempt === retries) {
-        throw new RDAPError(
-          `Failed after ${retries} attempts: ${error.message}`,
-          error.response?.status,
-          url
-        )
-      }
-      
-      // Exponential backoff
-      await new Promise(resolve => setTimeout(resolve, delay * attempt))
+      if (response.status === 404) throw new NotFoundError('Domain not found')
+      if (response.ok) return (await response.json()) as RDAPResponse
+      lastError = new Error(`HTTP ${response.status}`)
+      if (response.status !== 429 && response.status < 500) break
+    } catch (error) {
+      if (error instanceof NotFoundError) throw error
+      lastError = error
     }
+    if (attempt < MAX_ATTEMPTS) await new Promise(resolve => setTimeout(resolve, 500))
   }
-  
-  throw new RDAPError('Unexpected error in retry logic')
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
-/**
- * Process RDAP response into standardized format
- */
-function processRDAPResponse(rdapData: RDAPResponse, domain: string): ProcessedWhoisData {
-  const processed: ProcessedWhoisData = {
-    domain: domain.toLowerCase()
-  }
-  
-  // Extract registrar information
-  if (rdapData.entities) {
-    const registrarEntity = rdapData.entities.find(entity => 
-      entity.roles?.includes('registrar')
-    )
-    if (registrarEntity) {
-      // Extract registrar name from vCard
-      if (registrarEntity.vcardArray && registrarEntity.vcardArray[1]) {
-        const vCardProperties = registrarEntity.vcardArray[1]
-        const fnProperty = vCardProperties.find((prop: any) => prop[0] === 'fn')
-        if (fnProperty && fnProperty[3]) {
-          processed.registrar = fnProperty[3]
-        }
-      }
-      
-      // Extract registrar WHOIS server (not contact info)
-      if (registrarEntity.links) {
-        const whoisLink = registrarEntity.links.find(link => link.rel === 'related' && link.type === 'application/whois')
-        if (whoisLink) {
-          processed.registrarWhoisServer = whoisLink.href
-        }
-      }
-      
-      // Fallback to IANA ID if no name found
-      if (!processed.registrar && registrarEntity.publicIds) {
-        const ianaid = registrarEntity.publicIds.find(id => id.type === 'IANA Registrar ID')
-        if (ianaid) {
-          processed.registrar = `Registrar ID: ${ianaid.identifier}`
-        }
-      }
+/** RDAP JSON → the fields the app stores */
+export function processRDAPResponse(rdapData: RDAPResponse, domain: string, now: Date = new Date()): ProcessedWhoisData {
+  const processed: ProcessedWhoisData = { domain: domain.toLowerCase() }
+
+  const registrarEntity = rdapData.entities?.find(entity => entity.roles?.includes('registrar'))
+  if (registrarEntity) {
+    const fn = registrarEntity.vcardArray?.[1]?.find((prop: unknown[]) => prop[0] === 'fn')
+    if (fn?.[3]) processed.registrar = String(fn[3])
+
+    const whoisLink = registrarEntity.links?.find(link => link.rel === 'related' && link.type === 'application/whois')
+    if (whoisLink) processed.registrarWhoisServer = whoisLink.href
+
+    if (!processed.registrar) {
+      const ianaId = registrarEntity.publicIds?.find(id => id.type === 'IANA Registrar ID')
+      if (ianaId) processed.registrar = `Registrar ID: ${ianaId.identifier}`
     }
   }
-  
-  // Extract important dates
-  if (rdapData.events) {
-    rdapData.events.forEach(event => {
-      const eventDate = new Date(event.eventDate)
-      
-      switch (event.eventAction) {
-        case 'registration':
-          processed.createdDate = eventDate
-          break
-        case 'expiration':
-          processed.expiryDate = eventDate
-          // Calculate days to expiry
-          const now = new Date()
-          const diffTime = eventDate.getTime() - now.getTime()
-          processed.daysToExpiry = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-          break
-        case 'last changed':
-        case 'last update of RDAP database':
-          processed.updatedDate = eventDate
-          break
-      }
-    })
+
+  for (const event of rdapData.events ?? []) {
+    const eventDate = new Date(event.eventDate)
+    if (Number.isNaN(eventDate.getTime())) continue
+    switch (event.eventAction) {
+      case 'registration':
+        processed.createdDate = eventDate
+        break
+      case 'expiration':
+        processed.expiryDate = eventDate
+        processed.daysToExpiry = daysUntil(eventDate, now) ?? undefined
+        break
+      case 'last changed':
+        processed.updatedDate = eventDate
+        break
+      case 'last update of RDAP database':
+        processed.updatedDate ??= eventDate
+        break
+    }
   }
-  
-  // Extract domain status
-  if (rdapData.status && rdapData.status.length > 0) {
+
+  if (rdapData.status?.length) {
     processed.domainStatus = rdapData.status.join(', ')
-    processed.status = rdapData.status.join(', ') // Keep for backward compatibility
   }
-  
-  // Extract nameservers and convert to JSON string for database storage
+
   if (rdapData.nameservers) {
-    processed.nameservers = rdapData.nameservers.map(ns => ns.ldhName).filter(Boolean)
+    processed.nameservers = rdapData.nameservers.map(ns => ns.ldhName?.toLowerCase()).filter(Boolean)
   }
-  
-  // Extract DNSSEC status
+
   if (rdapData.secureDNS) {
     processed.dnssecStatus = rdapData.secureDNS.delegationSigned ? 'Signed' : 'Unsigned'
   }
-  
+
   return processed
 }
 
-/**
- * Lookup WHOIS data for a single domain
- */
-export async function lookupDomain(domain: string): Promise<{
-  success: boolean
-  data?: ProcessedWhoisData
-  rawData?: RDAPResponse
-  error?: string
-  provider?: string
-}> {
-  // Validate domain format
-  if (!validateDomain(domain)) {
-    return {
-      success: false,
-      error: 'Invalid domain format'
-    }
+/** Look one domain up: the registry's own RDAP server first, then rdap.org */
+export async function lookupDomain(domain: string): Promise<LookupResult> {
+  const name = domain.trim().toLowerCase()
+  if (!validateDomain(name)) {
+    return { success: false, error: 'Format domain tidak valid' }
   }
-  
-  const providers = getProviders(domain)
-  
-  for (const providerUrl of providers) {
+
+  const baseUrls = rdapBaseUrls(name, await loadBootstrap())
+  let lastError = 'Server RDAP tidak merespons'
+
+  for (const baseUrl of baseUrls) {
     try {
-      // Trying RDAP lookup
-      
-      const url = `${providerUrl}${domain.toLowerCase()}`
-      const response = await makeRequest(url)
-      
-      const processedData = processRDAPResponse(response.data, domain)
-      
-      return {
-        success: true,
-        data: processedData,
-        rawData: response.data,
-        provider: providerUrl
+      const rawData = await fetchRdap(`${baseUrl}domain/${name}`)
+      return { success: true, data: processRDAPResponse(rawData, name), rawData, provider: baseUrl }
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        // The registry itself says the domain isn't registered; other servers won't know better
+        return { success: false, error: 'Domain tidak ditemukan di registry (belum terdaftar?)', provider: baseUrl }
       }
-    } catch (error: any) {
-      console.error(`Provider ${providerUrl} failed for domain ${domain}:`, error.message)
-      continue
+      lastError = error instanceof Error ? error.message : String(error)
+      console.error(`RDAP ${baseUrl} failed for ${name}:`, lastError)
     }
   }
-  
-  return {
-    success: false,
-    error: 'All RDAP providers failed for this domain',
-    provider: 'all-providers-failed'
-  }
+
+  return { success: false, error: `Semua server RDAP gagal: ${lastError}`, provider: 'all-providers-failed' }
 }
 
-/**
- * Batch lookup multiple domains
- */
+/** Look several domains up, a few at a time */
 export async function batchLookupDomains(
   domains: string[],
   onProgress?: (completed: number, total: number) => void
-): Promise<Array<{
-  domain: string
-  success: boolean
-  data?: ProcessedWhoisData
-  rawData?: RDAPResponse
-  error?: string
-  provider?: string
-}>> {
-  const results: Awaited<ReturnType<typeof batchLookupDomains>> = []
-  const maxConcurrent = 5 // Limit concurrent requests to avoid rate limiting
-  
+): Promise<Array<LookupResult & { domain: string }>> {
+  const results: Array<LookupResult & { domain: string }> = []
+  const maxConcurrent = 5
+
   for (let i = 0; i < domains.length; i += maxConcurrent) {
     const batch = domains.slice(i, i + maxConcurrent)
-    
-    const batchPromises = batch.map(async (domain) => {
-      const result = await lookupDomain(domain)
-      return { domain, ...result }
+    const settled = await Promise.allSettled(batch.map(domain => lookupDomain(domain)))
+    settled.forEach((result, index) => {
+      const domain = batch[index]
+      results.push(result.status === 'fulfilled'
+        ? { domain, ...result.value }
+        : { domain, success: false, error: result.reason instanceof Error ? result.reason.message : 'Unknown error' })
     })
-    
-    const batchResults = await Promise.allSettled(batchPromises)
-    
-    batchResults.forEach((result) => {
-      if (result.status === 'fulfilled') {
-        results.push(result.value)
-      } else {
-        results.push({
-          domain: 'unknown',
-          success: false,
-          error: result.reason?.message || 'Unknown error'
-        })
-      }
-    })
-    
-    if (onProgress) {
-      onProgress(Math.min(i + maxConcurrent, domains.length), domains.length)
-    }
+    onProgress?.(Math.min(i + maxConcurrent, domains.length), domains.length)
   }
-  
+
   return results
 }
 
-/**
- * Check if cached data is still valid
- */
+/** Whether cached WHOIS data is still fresh */
 export function isCacheValid(cachedAt: Date, ttlHours = 24): boolean {
-  const now = new Date()
-  const cacheAge = now.getTime() - cachedAt.getTime()
-  const ttlMs = ttlHours * 60 * 60 * 1000
-  return cacheAge < ttlMs
+  return Date.now() - cachedAt.getTime() < ttlHours * 60 * 60 * 1000
 }
-
-export { RDAPError }

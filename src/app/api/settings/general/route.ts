@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { requireAdmin } from '@/lib/permissions'
 import { prisma } from '@/lib/prisma'
 import { APP_NAME_MAX_LENGTH } from '@/lib/app-name'
 import {
@@ -16,20 +15,6 @@ import {
 } from '@/lib/app-settings'
 import { verifyTurnstileToken } from '@/lib/turnstile'
 
-async function requireAdmin() {
-  const session = await getServerSession(authOptions)
-
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Kamu perlu masuk dulu' }, { status: 401 })
-  }
-
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
-  }
-
-  return null
-}
-
 function saveSetting(key: string, value: string) {
   return prisma.appSetting.upsert({
     where: { key },
@@ -40,7 +25,7 @@ function saveSetting(key: string, value: string) {
 
 // GET /api/settings/general - Current app-wide settings (Admin only)
 export async function GET() {
-  const denied = await requireAdmin()
+  const { error: denied } = await requireAdmin()
   if (denied) return denied
 
   const turnstile = await getTurnstileSettings()
@@ -60,7 +45,7 @@ export async function GET() {
 // PUT /api/settings/general - Save any of: app name, sign-up switch, Turnstile (Admin only)
 export async function PUT(request: NextRequest) {
   try {
-    const denied = await requireAdmin()
+    const { error: denied } = await requireAdmin()
     if (denied) return denied
 
     const body = await request.json().catch(() => null)

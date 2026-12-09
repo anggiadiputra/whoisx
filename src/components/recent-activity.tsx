@@ -113,7 +113,7 @@ export function RecentActivity() {
         addSuffix: true,
         locale: localeId,
       })
-    } catch (error) {
+    } catch {
       return 'Waktu tidak diketahui'
     }
   }

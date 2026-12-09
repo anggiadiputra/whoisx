@@ -3,116 +3,32 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
-import { 
-  Server,
-  Plus,
-  Search,
-  Filter,
-  Eye,
-  Edit,
-  Trash2,
-  ChevronLeft,
-  ChevronRight,
-  Globe,
-  Activity,
-  Copy,
-  EyeOff,
-  Loader2,
-  Cloud,
-  CalendarClock,
-  CalendarX,
-  RefreshCw,
-  X,
-  Save
-} from 'lucide-react'
+import { Plus, Eye, Edit, Trash2, Globe, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Card, CardContent } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
-} from '@/components/ui/table'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
 import { useApiQuery, useRefreshApiData } from '@/hooks/use-api-query'
 import { useConfirm } from '@/components/confirm-dialog'
-import { DomainChecklist } from '@/components/domain-checklist'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { PageSkeleton } from '@/components/page-skeleton'
-import { StatCard } from '@/components/stat-card'
 import { PageHeader } from '@/components/page-header'
-import { ManageMenu, ManageAction } from '@/components/manage-menu'
-import { PaginationBar } from '@/components/pagination-bar'
-import { StatusPill, toneFromBgClass } from '@/components/status-pill'
-import { formatIndonesianDate } from '@/lib/utils'
-
-interface ServerData {
-  id: string
-  serverName: string
-  provider: string
-  serverType: 'HOSTING' | 'VPS'
-  status: 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'MAINTENANCE' | 'CANCELLED'
-  ipAddress?: string
-  createdDate?: string
-  expiryDate?: string
-  daysToExpiry?: number
-  username?: string
-  password?: string
-  notes?: string
-  isMonitored: boolean
-  uptimePercent?: number
-  lastDowntime?: string
-  lastChecked?: string
-  createdAt: string
-  updatedAt: string
-  domainCount?: number
-  domains?: Array<{
-    id: string
-    domain: string
-    status: string
-    expiryDate?: string
-  }>
-}
-
-interface ServerStats {
-  total: number
-  active: number
-  expired: number
-  expiring7: number
-  expiring30: number
-  hosting: number
-  vps: number
-}
-
-const EMPTY_STATS: ServerStats = {
-  total: 0,
-  active: 0,
-  expired: 0,
-  expiring7: 0,
-  expiring30: 0,
-  hosting: 0,
-  vps: 0
-}
+import type { ManageAction } from '@/components/manage-menu'
+import {
+  EMPTY_EDIT_SERVER,
+  EMPTY_STATS,
+  type AvailableDomain,
+  type DomainsResponse,
+  type EditServerForm,
+  type ServerData,
+  type ServerStats,
+} from './_components/types'
+import { AddServerDialog } from './_components/add-server-dialog'
+import { EditServerDialog } from './_components/edit-server-dialog'
+import { ServerDetailDialog } from './_components/server-detail-dialog'
+import { ServerDomainsDialog } from './_components/server-domains-dialog'
+import { ServerStatsCards } from './_components/server-stats-cards'
+import { ServerFilters } from './_components/server-filters'
+import { ServerTable } from './_components/server-table'
+import { ServerCardList } from './_components/server-card-list'
 
 export default function ServersPage() {
   const { data: session, status } = useSession()
@@ -132,79 +48,30 @@ export default function ServersPage() {
   const [currentPage, setCurrentPage] = useState(1)
   const [itemsPerPage] = useState(10)
   const [visiblePasswords, setVisiblePasswords] = useState<Set<string>>(new Set())
-  
+
   // Domain selection states
-  const [availableDomains, setAvailableDomains] = useState<Array<{id: string, domain: string}>>([])
-  const [selectedDomainsForNew, setSelectedDomainsForNew] = useState<string[]>([])
+  const [availableDomains, setAvailableDomains] = useState<AvailableDomain[]>([])
   const [selectedDomainsForEdit, setSelectedDomainsForEdit] = useState<string[]>([])
   const [loadingDomains, setLoadingDomains] = useState(false)
 
   // Add Server Modal State
   const [showAddModal, setShowAddModal] = useState(false)
-  const [addingServer, setAddingServer] = useState(false)
-  
+
   // View Server Modal State
   const [showViewModal, setShowViewModal] = useState(false)
   const [selectedServer, setSelectedServer] = useState<ServerData | null>(null)
-  
+
   // Domains Modal State
   const [showDomainsModal, setShowDomainsModal] = useState(false)
   const [selectedServerForDomains, setSelectedServerForDomains] = useState<ServerData | null>(null)
-  
+
   // Edit Server Modal State
   const [showEditModal, setShowEditModal] = useState(false)
-  const [editingServer, setEditingServer] = useState(false)
-  const [editServer, setEditServer] = useState<{
-    id: string
-    serverName: string
-    provider: string
-    serverType: 'HOSTING' | 'VPS'
-    status: 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'MAINTENANCE' | 'CANCELLED'
-    createdDate: string
-    expiryDate: string
-    ipAddress: string
-    username: string
-    password: string
-    notes: string
-  }>({
-    id: '',
-    serverName: '',
-    provider: '',
-    serverType: 'HOSTING',
-    status: 'ACTIVE',
-    createdDate: '',
-    expiryDate: '',
-    ipAddress: '',
-    username: '',
-    password: '',
-    notes: ''
-  })
-  const [newServer, setNewServer] = useState({
-    serverName: '',
-    provider: '',
-    serverType: 'HOSTING' as const,
-    status: 'ACTIVE' as const,
-    createdDate: '',
-    expiryDate: '',
-    ipAddress: '',
-    username: '',
-    notes: ''
-  })
-
-  // Edit modal: domains already on this server first, then the unassigned ones
-  const editDomainOptions = useMemo(() => {
-    const assigned = servers.find(s => s.id === editServer.id)?.domains ?? []
-    const assignedIds = new Set(assigned.map(d => d.id))
-    return [
-      ...assigned.map(d => ({ id: d.id, domain: d.domain, badge: 'Sudah terpasang' })),
-      ...availableDomains.filter(d => !assignedIds.has(d.id)),
-    ]
-  }, [servers, editServer.id, availableDomains])
+  const [editServer, setEditServer] = useState<EditServerForm>(EMPTY_EDIT_SERVER)
 
   // User permissions
   const userRole = session?.user?.role
   const canManageServers = userRole === 'ADMIN' || userRole === 'STAFF'
-  const canViewPrices = userRole === 'ADMIN' || userRole === 'FINANCE'
 
   // Fetch available domains (unassigned domains)
   const fetchAvailableDomains = useCallback(async () => {
@@ -218,12 +85,12 @@ export default function ServersPage() {
         throw new Error('Failed to fetch domains')
       }
 
-      const data = await response.json()
+      const data: DomainsResponse = await response.json()
       if (data.success) {
         // Filter domains that are not assigned to any server
         const unassignedDomains = data.domains
-          .filter((domain: any) => !domain.server)
-          .map((domain: any) => ({
+          .filter((domain) => !domain.server)
+          .map((domain) => ({
             id: domain.id,
             domain: domain.domain
           }))
@@ -254,7 +121,7 @@ export default function ServersPage() {
 
     window.addEventListener('serverUpdated', handleServerUpdate)
     window.addEventListener('serverDeleted', handleServerDelete)
-    
+
     return () => {
       window.removeEventListener('serverUpdated', handleServerUpdate)
       window.removeEventListener('serverDeleted', handleServerDelete)
@@ -278,7 +145,7 @@ export default function ServersPage() {
 
   // Filter servers based on search and filters
   const filteredServers = servers.filter(server => {
-    const matchesSearch = 
+    const matchesSearch =
       server.serverName.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
       server.provider.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
       server.ipAddress?.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
@@ -295,18 +162,6 @@ export default function ServersPage() {
   const startIndex = (currentPage - 1) * itemsPerPage
   const endIndex = startIndex + itemsPerPage
   const paginatedServers = filteredServers.slice(startIndex, endIndex)
-
-  // Get server type icon
-  const getServerTypeIcon = (type: string) => {
-    switch (type) {
-      case 'HOSTING':
-        return Cloud
-      case 'VPS':
-        return Server
-      default:
-        return Server
-    }
-  }
 
   // Toggle password visibility
   const togglePasswordVisibility = (serverId: string) => {
@@ -340,6 +195,12 @@ export default function ServersPage() {
     }
   }
 
+  const passwordControls = {
+    visiblePasswords,
+    onTogglePassword: togglePasswordVisibility,
+    onCopyPassword: copyPassword,
+  }
+
   // View server details
   const handleViewServer = (server: ServerData) => {
     setSelectedServer(server)
@@ -367,161 +228,16 @@ export default function ServersPage() {
       password: server.password || '',
       notes: server.notes || ''
     })
-    
+
     // Set currently assigned domains
     const currentlyAssignedDomains = server.domains?.map(d => d.id) || []
     setSelectedDomainsForEdit(currentlyAssignedDomains)
-    
+
     // Fetch available domains and show modal
     fetchAvailableDomains().then(() => {
       setShowEditModal(true)
     })
   }
-
-  // Update server
-  const handleUpdateServer = async () => {
-    if (!editServer.serverName.trim() || !editServer.provider.trim()) {
-      toast({
-        title: "Cek lagi, ya",
-        description: "Nama server dan penyedia wajib diisi",
-        variant: "destructive",
-      })
-      return
-    }
-
-    setEditingServer(true)
-
-    try {
-      const response = await fetch(`/api/servers/${editServer.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          serverName: editServer.serverName.trim(),
-          provider: editServer.provider.trim(),
-          serverType: editServer.serverType,
-          status: editServer.status,
-          createdDate: editServer.createdDate || null,
-          expiryDate: editServer.expiryDate || null,
-          ipAddress: editServer.ipAddress.trim() || null,
-          username: editServer.username.trim() || null,
-          password: editServer.password.trim() || null,
-          notes: editServer.notes.trim() || null,
-          domainIds: selectedDomainsForEdit
-        }),
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json()
-        throw new Error(errorData.error || 'Server gagal diperbarui')
-      }
-
-      const data = await response.json()
-      
-      toast({
-        title: "Beres!",
-        description: `${editServer.serverName} sudah diperbarui`,
-        variant: "default",
-      })
-
-      // Reset form and close modal
-      setEditServer({
-        id: '',
-        serverName: '',
-        provider: '',
-        serverType: 'HOSTING',
-        status: 'ACTIVE',
-        createdDate: '',
-        expiryDate: '',
-        ipAddress: '',
-        username: '',
-        password: '',
-        notes: ''
-      })
-      setSelectedDomainsForEdit([])
-      setShowEditModal(false)
-
-      // Refresh servers list
-      fetchServers()
-
-    } catch (error) {
-      console.error('Error updating server:', error)
-      toast({
-        title: "Gagal memperbarui",
-        description: error instanceof Error ? error.message : "Server gagal diperbarui",
-        variant: "destructive",
-      })
-    } finally {
-      setEditingServer(false)
-    }
-  }
-
-  // Get server status badge
-  const getServerStatus = (status: string, daysToExpiry?: number) => {
-    if (status === 'EXPIRED' || (daysToExpiry !== null && daysToExpiry !== undefined && daysToExpiry < 0)) {
-      return { status: 'expired', color: 'bg-red-600', text: 'Kedaluwarsa' }
-    }
-    
-    if (status === 'SUSPENDED') {
-      return { status: 'suspended', color: 'bg-orange-600', text: 'Ditangguhkan' }
-    }
-    
-    if (status === 'MAINTENANCE') {
-      return { status: 'maintenance', color: 'bg-yellow-600', text: 'Pemeliharaan' }
-    }
-    
-    if (status === 'CANCELLED') {
-      return { status: 'cancelled', color: 'bg-gray-600', text: 'Dibatalkan' }
-    }
-
-    // Check expiry for active servers
-    if (status === 'ACTIVE' && daysToExpiry !== null && daysToExpiry !== undefined) {
-      if (daysToExpiry <= 1) {
-        return { status: 'critical', color: 'bg-red-500', text: 'Segera kedaluwarsa' }
-      }
-      if (daysToExpiry <= 7) {
-        return { status: 'warning', color: 'bg-orange-500', text: 'Perlu diperpanjang' }
-      }
-      if (daysToExpiry <= 30) {
-        return { status: 'attention', color: 'bg-yellow-500', text: 'Akan kedaluwarsa' }
-      }
-    }
-
-    return { status: 'active', color: 'bg-green-500', text: 'Aktif' }
-  }
-
-  // Stats cards configuration
-  const statsCards = [
-    {
-      title: 'Total server',
-      value: stats.total,
-      icon: Server,
-      color: 'text-violet',
-      bgColor: 'bg-lilac'
-    },
-    {
-      title: 'Server aktif',
-      value: stats.active,
-      icon: Activity,
-      color: 'text-on-mint',
-      bgColor: 'bg-mint'
-    },
-    {
-      title: 'Segera kedaluwarsa (30 hari)',
-      value: stats.expiring30,
-      icon: CalendarClock,
-      color: 'text-on-peach',
-      bgColor: 'bg-peach'
-    },
-    {
-      title: 'Server kedaluwarsa',
-      value: stats.expired,
-      icon: CalendarX,
-      color: 'text-st-no',
-      bgColor: 'bg-rose'
-    }
-  ]
 
   // Handle show add server modal
   const handleShowAddModal = () => {
@@ -529,94 +245,6 @@ export default function ServersPage() {
       setShowAddModal(true)
     })
   }
-
-  // Handle add server
-  const handleAddServer = async () => {
-    try {
-      setAddingServer(true)
-
-      // Basic validation
-      if (!newServer.serverName.trim()) {
-        toast({
-          title: "Cek lagi, ya",
-          description: "Nama server wajib diisi",
-          variant: "destructive",
-        })
-        return
-      }
-
-      if (!newServer.provider.trim()) {
-        toast({
-          title: "Cek lagi, ya", 
-          description: "Penyedia wajib diisi",
-          variant: "destructive",
-        })
-        return
-      }
-
-      const response = await fetch('/api/servers', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        credentials: 'include',
-        body: JSON.stringify({
-          ...newServer,
-          domainIds: selectedDomainsForNew
-        })
-      })
-
-      const result = await response.json()
-
-      if (response.ok && result.success) {
-        toast({
-          title: "Beres!",
-          description: `Server "${newServer.serverName}" sudah ditambahkan`,
-          variant: "default",
-        })
-
-        // Reset form
-        setNewServer({
-          serverName: '',
-          provider: '',
-          serverType: 'HOSTING',
-          status: 'ACTIVE',
-          createdDate: '',
-          expiryDate: '',
-          ipAddress: '',
-          username: '',
-          notes: ''
-        })
-        setSelectedDomainsForNew([])
-
-        setShowAddModal(false)
-        fetchServers() // Refresh data
-      } else {
-        toast({
-          title: "Gagal",
-          description: result.error || 'Server gagal ditambahkan',
-          variant: "destructive",
-        })
-      }
-    } catch (error) {
-      console.error('❌ Error adding server:', error)
-      toast({
-        title: "Gagal",
-        description: "Server gagal ditambahkan",
-        variant: "destructive",
-      })
-    } finally {
-      setAddingServer(false)
-    }
-  }
-
-  // Actions behind each row's "Manage" button
-  const serverActions = (server: ServerData): ManageAction[] => [
-    { label: 'Lihat detail', icon: Eye, onSelect: () => handleViewServer(server) },
-    { label: 'Lihat domain', icon: Globe, onSelect: () => handleShowDomains(server) },
-    ...(canManageServers ? [{ label: 'Ubah', icon: Edit, onSelect: () => handleEditServer(server) }] : []),
-    ...(userRole === 'ADMIN' ? [{ label: 'Hapus', icon: Trash2, onSelect: () => handleDeleteServer(server.id, server.serverName), destructive: true }] : []),
-  ]
 
   // Handle delete server
   const handleDeleteServer = async (serverId: string, serverName: string) => {
@@ -661,6 +289,14 @@ export default function ServersPage() {
     }
   }
 
+  // Actions behind each row's "Manage" button
+  const serverActions = (server: ServerData): ManageAction[] => [
+    { label: 'Lihat detail', icon: Eye, onSelect: () => handleViewServer(server) },
+    { label: 'Lihat domain', icon: Globe, onSelect: () => handleShowDomains(server) },
+    ...(canManageServers ? [{ label: 'Ubah', icon: Edit, onSelect: () => handleEditServer(server) }] : []),
+    ...(userRole === 'ADMIN' ? [{ label: 'Hapus', icon: Trash2, onSelect: () => handleDeleteServer(server.id, server.serverName), destructive: true }] : []),
+  ]
+
   return (
     <div>
       <div className="w-full">
@@ -686,978 +322,87 @@ export default function ServersPage() {
           />
 
           {canManageServers && (
-            <>
-                <Dialog open={showAddModal} onOpenChange={setShowAddModal}>
-                <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-                  <DialogHeader>
-                    <DialogTitle>Tambah server baru</DialogTitle>
-                    <DialogDescription>
-                      Tambah server hosting atau VPS baru untuk dikelola di sini.
-                    </DialogDescription>
-                  </DialogHeader>
-                  
-                  <div className="grid gap-4 py-4">
-                    {/* Basic Information */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="serverName">Nama server *</Label>
-                        <Input
-                          id="serverName"
-                          placeholder="mis. Web Server 01"
-                          value={newServer.serverName}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, serverName: e.target.value }))}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="provider">Penyedia *</Label>
-                        <Input
-                          id="provider"
-                          placeholder="mis. DigitalOcean, AWS"
-                          value={newServer.provider}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, provider: e.target.value }))}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="serverType">Jenis server</Label>
-                        <Select value={newServer.serverType} onValueChange={(value: any) => setNewServer(prev => ({ ...prev, serverType: value }))}>
-                          <SelectTrigger id="serverType">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="HOSTING">Hosting</SelectItem>
-                            <SelectItem value="VPS">VPS</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="status">Status</Label>
-                        <Select value={newServer.status} onValueChange={(value: any) => setNewServer(prev => ({ ...prev, status: value }))}>
-                          <SelectTrigger id="status">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="ACTIVE">Aktif</SelectItem>
-                            <SelectItem value="SUSPENDED">Ditangguhkan</SelectItem>
-                            <SelectItem value="MAINTENANCE">Pemeliharaan</SelectItem>
-                            <SelectItem value="CANCELLED">Dibatalkan</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    {/* Server Details */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    </div>
-
-
-
-                    {/* Dates */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="createdDate">Tanggal dibuat</Label>
-                        <Input
-                          id="createdDate"
-                          type="date"
-                          value={newServer.createdDate}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, createdDate: e.target.value }))}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="expiryDate">Tanggal kedaluwarsa</Label>
-                        <Input
-                          id="expiryDate"
-                          type="date"
-                          value={newServer.expiryDate}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, expiryDate: e.target.value }))}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Access Details */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="username">Username</Label>
-                        <Input
-                          id="username"
-                          placeholder="root, admin"
-                          value={newServer.username}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, username: e.target.value }))}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="ipAddress">IP VPS atau Hosting</Label>
-                        <Input
-                          id="ipAddress"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          spellCheck={false}
-                          placeholder="mis. 203.0.113.10"
-                          value={newServer.ipAddress}
-                          onChange={(e) => setNewServer(prev => ({ ...prev, ipAddress: e.target.value }))}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Domain Selection */}
-                    <div className="space-y-2">
-                      <Label>Pasang domain (opsional)</Label>
-                      {loadingDomains ? (
-                        <div className="flex items-center justify-center py-4">
-                          <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                          <span className="text-sm text-muted">Memuat domain…</span>
-                        </div>
-                      ) : availableDomains.length === 0 ? (
-                        <div className="text-sm text-muted py-2">
-                          Belum ada domain yang bisa dipasang
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="text-sm text-muted">
-                            Pilih domain yang mau dipasang ke server ini:
-                          </div>
-                          <DomainChecklist
-                            domains={availableDomains}
-                            selected={selectedDomainsForNew}
-                            onChange={setSelectedDomainsForNew}
-                          />
-                          {selectedDomainsForNew.length > 0 && (
-                            <div className="text-sm text-on-mint">
-                              {selectedDomainsForNew.length} domain dipilih
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="notes">Catatan</Label>
-                      <Textarea
-                        id="notes"
-                        placeholder="Catatan tambahan soal server ini…"
-                        value={newServer.notes}
-                        onChange={(e) => setNewServer(prev => ({ ...prev, notes: e.target.value }))}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end gap-2">
-                    <Button variant="outline" onClick={() => setShowAddModal(false)}>
-                      <X className="w-4 h-4 mr-2" />
-                      Batal
-                    </Button>
-                    <Button onClick={handleAddServer} disabled={addingServer}>
-                      {addingServer ? (
-                        <>
-                          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                          Menambahkan…
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="w-4 h-4 mr-2" />
-                          Tambah server
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                </DialogContent>
-                </Dialog>
-              </>
-            )}
+            <AddServerDialog
+              open={showAddModal}
+              onOpenChange={setShowAddModal}
+              availableDomains={availableDomains}
+              loadingDomains={loadingDomains}
+              onCreated={fetchServers}
+            />
+          )}
 
           {/* Stats Cards */}
-          <div className="grid grid-cols-2 gap-4 lg:gap-5 xl:grid-cols-4">
-            {statsCards.map((card, index) => (
-              <StatCard key={index} title={card.title} value={card.value} icon={card.icon} color={card.color} bgColor={card.bgColor} />
-            ))}
-          </div>
+          <ServerStatsCards stats={stats} />
 
           {/* Filters and Search */}
-          <Card>
-            <CardContent className="p-5 md:p-6">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-                <div className="flex-1">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted" />
-                    <Input
-                      placeholder="Cari server…"
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="pl-11"
-                    />
-                  </div>
-                </div>
-                
-                <div className="flex flex-col gap-3 sm:flex-row">
-                  <Select value={filterType} onValueChange={setFilterType}>
-                    <SelectTrigger className="w-full whitespace-nowrap sm:flex-1 lg:w-auto lg:min-w-[190px] lg:flex-none">
-                      <Filter className="w-4 h-4 shrink-0 text-muted" />
-                      <SelectValue placeholder="Jenis" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Semua jenis</SelectItem>
-                      <SelectItem value="hosting">Hosting</SelectItem>
-                      <SelectItem value="vps">VPS</SelectItem>
-                    </SelectContent>
-                  </Select>
-
-                  <Select value={filterStatus} onValueChange={setFilterStatus}>
-                    <SelectTrigger className="w-full whitespace-nowrap sm:flex-1 lg:w-auto lg:min-w-[190px] lg:flex-none">
-                      <Filter className="w-4 h-4 shrink-0 text-muted" />
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Semua status</SelectItem>
-                      <SelectItem value="active">Aktif</SelectItem>
-                      <SelectItem value="suspended">Ditangguhkan</SelectItem>
-                      <SelectItem value="expired">Kedaluwarsa</SelectItem>
-                      <SelectItem value="maintenance">Pemeliharaan</SelectItem>
-                      <SelectItem value="cancelled">Dibatalkan</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+          <ServerFilters
+            searchTerm={searchTerm}
+            onSearchTermChange={setSearchTerm}
+            filterType={filterType}
+            onFilterTypeChange={setFilterType}
+            filterStatus={filterStatus}
+            onFilterStatusChange={setFilterStatus}
+          />
 
           {/* Server Table - Desktop */}
-          <Card className="hidden md:block overflow-hidden">
-            <CardContent className="p-0">
-              <div>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Server</TableHead>
-                      <TableHead>Penyedia</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Kredensial</TableHead>
-                      <TableHead>Domain</TableHead>
-                      <TableHead>Kedaluwarsa</TableHead>
-                      <TableHead className="text-right">Aksi</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredServers.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={7} className="text-center py-8">
-                          <div className="flex flex-col items-center gap-2">
-                            <Server className="w-12 h-12 text-muted" />
-                            <p className="text-muted">Nggak ada server yang ditemukan</p>
-                            {canManageServers && (
-                              <Button 
-                                variant="outline" 
-                                onClick={handleShowAddModal}
-                                className="mt-2"
-                              >
-                                <Plus className="w-4 h-4 mr-2" />
-                                Tambah server pertamamu
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      paginatedServers.map((server) => {
-                        const serverStatus = getServerStatus(server.status, server.daysToExpiry)
-
-                        return (
-                          <TableRow key={server.id} className="hover:bg-cream">
-                            <TableCell>
-                              <div className="font-medium text-ink">{server.serverName}</div>
-                              {server.ipAddress && (
-                                <div className="text-sm text-muted">{server.ipAddress}</div>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              <div className="text-sm text-ink">{server.provider}</div>
-                              <div className="text-sm text-muted">{server.serverType === 'VPS' ? 'VPS' : 'Hosting'}</div>
-                            </TableCell>
-                            <TableCell>
-                              <StatusPill tone={toneFromBgClass(serverStatus.color)}>{serverStatus.text}</StatusPill>
-                            </TableCell>
-                            <TableCell>
-                              {server.username ? (
-                                <div className="font-mono text-sm text-ink">{server.username}</div>
-                              ) : (
-                                <div className="text-sm text-muted">Belum ada username</div>
-                              )}
-                              {server.password && (
-                                <div className="flex items-center space-x-2">
-                                  <div className="flex items-center space-x-1">
-                                    <span className="font-mono text-sm">
-                                      {visiblePasswords.has(server.id) 
-                                        ? server.password 
-                                        : '••••••••'
-                                      }
-                                    </span>
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-6 w-6 p-0"
-                                      onClick={() => togglePasswordVisibility(server.id)}
-                                      title={visiblePasswords.has(server.id) ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
-                                    >
-                                      {visiblePasswords.has(server.id) ? (
-                                        <EyeOff className="w-3 h-3" />
-                                      ) : (
-                                        <Eye className="w-3 h-3" />
-                                      )}
-                                    </Button>
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-6 w-6 p-0"
-                                      onClick={() => copyPassword(server.password!, server.serverName)}
-                                      title="Salin kata sandi"
-                                    >
-                                      <Copy className="w-3 h-3" />
-                                    </Button>
-                                  </div>
-                                </div>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              <button
-                                type="button"
-                                className="text-sm text-violet hover:underline"
-                                onClick={() => handleShowDomains(server)}
-                                title="Lihat domain yang terpasang"
-                              >
-                                {server.domainCount || 0} domain
-                              </button>
-                            </TableCell>
-                            <TableCell>
-                              {server.expiryDate ? (
-                                <div className="text-sm">
-                                  <div>{formatIndonesianDate(server.expiryDate)}</div>
-                                  {server.daysToExpiry !== null && server.daysToExpiry !== undefined && (
-                                    <div className="text-muted">
-                                      {server.daysToExpiry < 0 
-                                        ? `${Math.abs(server.daysToExpiry)} hari lalu`
-                                        : server.daysToExpiry === 0 ? 'Hari ini' : server.daysToExpiry === 1 ? 'Besok' : `${server.daysToExpiry} hari lagi`
-                                      }
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                '–'
-                              )}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <ManageMenu actions={serverActions(server)} />
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <PaginationBar
-                currentPage={currentPage}
-                totalPages={totalPages}
-                totalItems={filteredServers.length}
-                pageSize={itemsPerPage}
-                onPageChange={setCurrentPage}
-                itemLabel="server"
-                className="px-6 py-4 border-t"
-              />
-            </CardContent>
-          </Card>
+          <ServerTable
+            servers={paginatedServers}
+            totalItems={filteredServers.length}
+            currentPage={currentPage}
+            totalPages={totalPages}
+            pageSize={itemsPerPage}
+            onPageChange={setCurrentPage}
+            canManageServers={canManageServers}
+            onAddServer={handleShowAddModal}
+            onShowDomains={handleShowDomains}
+            getActions={serverActions}
+            {...passwordControls}
+          />
 
           {/* Server Cards - Mobile */}
-          <div className="md:hidden space-y-4">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-extrabold tracking-[-0.02em]">Server ({filteredServers.length})</h3>
-              {canManageServers && (
-                <Button onClick={handleShowAddModal} size="sm">
-                  <Plus className="w-4 h-4 mr-2" />
-                  Tambah
-                </Button>
-              )}
-            </div>
-            
-            {filteredServers.length === 0 ? (
-              <Card>
-                <CardContent className="text-center py-8">
-                  <div className="flex flex-col items-center gap-2">
-                    <Server className="w-12 h-12 text-muted" />
-                    <p className="text-muted">Nggak ada server yang ditemukan</p>
-                    {canManageServers && (
-                      <Button 
-                        variant="outline" 
-                        onClick={handleShowAddModal}
-                        className="mt-2"
-                      >
-                        <Plus className="w-4 h-4 mr-2" />
-                        Tambah server
-                      </Button>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            ) : (
-              <>
-                {paginatedServers.map((server) => {
-                  const serverStatus = getServerStatus(server.status, server.daysToExpiry)
-                  const ServerIcon = getServerTypeIcon(server.serverType)
-                  
-                  return (
-                    <Card key={server.id} className="p-4">
-                      <div className="space-y-3">
-                        {/* Server Header */}
-                        <div className="flex items-start gap-3">
-                          <div className="flex min-w-0 flex-1 items-start gap-3">
-                            <div className="grid size-9 shrink-0 place-items-center rounded-[14px] bg-lilac">
-                              <ServerIcon className="w-4 h-4 text-violet" />
-                            </div>
-                            <div className="min-w-0">
-                              <h4 className="text-[15px] font-extrabold leading-snug break-words">{server.serverName}</h4>
-                              <p className="truncate text-sm text-muted">{server.provider}</p>
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                <Badge variant="outline" className="text-xs">
-                                  {server.serverType === 'VPS' ? 'VPS' : 'Hosting'}
-                                </Badge>
-                                <StatusPill tone={toneFromBgClass(serverStatus.color)}>{serverStatus.text}</StatusPill>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Server Details */}
-                        <div className="grid grid-cols-2 gap-3 text-sm [&>div]:min-w-0 [&>div]:break-words">
-                          <div>
-                            <span className="text-muted">Username:</span>
-                            <div className="mt-1 font-medium">
-                              {server.username || '–'}
-                            </div>
-                          </div>
-                          
-                          <div>
-                            <span className="text-muted">IP:</span>
-                            <div className="mt-1 font-mono text-xs font-medium">
-                              {server.ipAddress || '–'}
-                            </div>
-                          </div>
-
-                          {server.password && (
-                            <div>
-                              <span className="text-muted">Kata sandi:</span>
-                              <div className="mt-1 flex items-center space-x-2">
-                                <span className="font-mono text-xs">
-                                  {visiblePasswords.has(server.id) ? server.password : '••••••••'}
-                                </span>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-6 w-6 p-0"
-                                  onClick={() => togglePasswordVisibility(server.id)}
-                                >
-                                  {visiblePasswords.has(server.id) ? (
-                                    <EyeOff className="w-3 h-3" />
-                                  ) : (
-                                    <Eye className="w-3 h-3" />
-                                  )}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-6 w-6 p-0"
-                                  onClick={() => copyPassword(server.password!, server.serverName)}
-                                >
-                                  <Copy className="w-3 h-3" />
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-
-                          <div>
-                            <span className="text-muted">Domain:</span>
-                            <div className="mt-1">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 px-2 text-violet hover:text-violet-dark"
-                                onClick={() => handleShowDomains(server)}
-                              >
-                                {server.domainCount} domain
-                              </Button>
-                            </div>
-                          </div>
-                          
-                          <div>
-                            <span className="text-muted">Kedaluwarsa:</span>
-                            <div className="mt-1 font-medium">
-                              {server.expiryDate ? formatIndonesianDate(server.expiryDate) : '–'}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Actions */}
-                        <div className="flex items-center justify-between pt-2 border-t">
-                          <ManageMenu actions={serverActions(server)} />
-                          <div className="text-xs text-muted">
-                            #{server.id.slice(-8)}
-                          </div>
-                        </div>
-                      </div>
-                    </Card>
-                  )
-                })}
-
-                {/* Mobile Pagination */}
-                {totalPages > 1 && (
-                  <div className="flex items-center justify-between mt-6">
-                    <div className="text-sm text-muted">
-                      Halaman {currentPage} dari {totalPages}
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-                        disabled={currentPage === 1}
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-                        disabled={currentPage === totalPages}
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          <ServerCardList
+            servers={paginatedServers}
+            totalItems={filteredServers.length}
+            currentPage={currentPage}
+            totalPages={totalPages}
+            setCurrentPage={setCurrentPage}
+            canManageServers={canManageServers}
+            onAddServer={handleShowAddModal}
+            onShowDomains={handleShowDomains}
+            getActions={serverActions}
+            {...passwordControls}
+          />
         </div>
       </div>
 
       {/* View Server Details Modal */}
-      <Dialog open={showViewModal} onOpenChange={setShowViewModal}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Detail server</DialogTitle>
-          </DialogHeader>
-          
-          {selectedServer && (
-            <div className="space-y-6">
-              {/* Basic Information */}
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold tracking-[-0.02em]">Informasi dasar</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Nama server</Label>
-                    <p className="mt-1 text-sm">{selectedServer.serverName}</p>
-                  </div>
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Penyedia</Label>
-                    <p className="mt-1 text-sm">{selectedServer.provider}</p>
-                  </div>
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Jenis</Label>
-                    <p className="mt-1">
-                      <Badge variant="outline">{selectedServer.serverType === 'VPS' ? 'VPS' : 'Hosting'}</Badge>
-                    </p>
-                  </div>
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Status</Label>
-                    <p className="mt-1">
-                      <StatusPill tone={toneFromBgClass(getServerStatus(selectedServer.status, selectedServer.daysToExpiry).color)}>{getServerStatus(selectedServer.status, selectedServer.daysToExpiry).text}</StatusPill>
-                    </p>
-                  </div>
-
-                </div>
-              </div>
-
-              {/* Access Details */}
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold tracking-[-0.02em]">Detail akses</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Username</Label>
-                    <p className="mt-1 text-sm font-mono">{selectedServer.username || '–'}</p>
-                  </div>
-                  <div>
-                    <Label className="text-sm font-medium text-muted">IP VPS atau Hosting</Label>
-                    <p className="mt-1 text-sm font-mono">{selectedServer.ipAddress || '–'}</p>
-                  </div>
-                  {selectedServer.password && (
-                    <div>
-                      <Label className="text-sm font-medium text-muted">Kata sandi</Label>
-                      <div className="flex items-center space-x-2 mt-1">
-                        <span className="text-sm font-mono">
-                          {visiblePasswords.has(selectedServer.id) ? selectedServer.password : '••••••••'}
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 w-6 p-0"
-                          onClick={() => togglePasswordVisibility(selectedServer.id)}
-                        >
-                          {visiblePasswords.has(selectedServer.id) ? (
-                            <EyeOff className="w-3 h-3" />
-                          ) : (
-                            <Eye className="w-3 h-3" />
-                          )}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 w-6 p-0"
-                          onClick={() => copyPassword(selectedServer.password!, selectedServer.serverName)}
-                        >
-                          <Copy className="w-3 h-3" />
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Dates */}
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold tracking-[-0.02em]">Tanggal penting</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Tanggal dibuat</Label>
-                    <p className="mt-1 text-sm">
-                      {selectedServer.createdDate ? formatIndonesianDate(selectedServer.createdDate) : '–'}
-                    </p>
-                  </div>
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Tanggal kedaluwarsa</Label>
-                    <p className="mt-1 text-sm">
-                      {selectedServer.expiryDate ? formatIndonesianDate(selectedServer.expiryDate) : '–'}
-                    </p>
-                  </div>
-                  {selectedServer.daysToExpiry !== null && selectedServer.daysToExpiry !== undefined && (
-                    <div>
-                      <Label className="text-sm font-medium text-muted">Sisa waktu</Label>
-                      <p className="mt-1 text-sm">
-                        {selectedServer.daysToExpiry < 0 
-                          ? `${Math.abs(selectedServer.daysToExpiry)} hari lalu`
-                          : selectedServer.daysToExpiry === 0 ? 'Hari ini' : selectedServer.daysToExpiry === 1 ? 'Besok' : `${selectedServer.daysToExpiry} hari lagi`
-                        }
-                      </p>
-                    </div>
-                  )}
-                  <div>
-                    <Label className="text-sm font-medium text-muted">Terakhir dicek</Label>
-                    <p className="mt-1 text-sm">
-                      {selectedServer.lastChecked ? formatIndonesianDate(selectedServer.lastChecked) : '–'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-
-
-              {/* Attached domains */}
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold tracking-[-0.02em]">Domain terpasang</h3>
-                {selectedServer.domains?.length ? (
-                  <div className="flex flex-wrap gap-2">
-                    {selectedServer.domains.map((domain) => (
-                      <Badge key={domain.id} variant="outline" className="font-mono">{domain.domain}</Badge>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted">Belum ada domain yang dipasang</p>
-                )}
-              </div>
-
-              {/* Notes */}
-              {selectedServer.notes && (
-                <div className="space-y-4">
-                  <h3 className="text-lg font-extrabold tracking-[-0.02em]">Catatan</h3>
-                  <p className="text-sm text-ink bg-cream p-3 rounded-2xl">
-                    {selectedServer.notes}
-                  </p>
-                </div>
-              )}
-
-              {/* Footer */}
-              <div className="flex justify-end pt-4 border-t">
-                <Button variant="outline" onClick={() => setShowViewModal(false)}>
-                  Tutup
-                </Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <ServerDetailDialog
+        open={showViewModal}
+        onOpenChange={setShowViewModal}
+        server={selectedServer}
+        {...passwordControls}
+      />
 
       {/* Edit Server Modal */}
-      <Dialog open={showEditModal} onOpenChange={setShowEditModal}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Ubah server</DialogTitle>
-          </DialogHeader>
-          
-          <div className="space-y-6">
-            {/* Basic Information */}
-            <div className="space-y-4">
-              <h3 className="text-lg font-extrabold tracking-[-0.02em]">Informasi dasar</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-serverName">Nama server *</Label>
-                  <Input
-                    id="edit-serverName"
-                    placeholder="Web Server 01"
-                    value={editServer.serverName}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, serverName: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-provider">Penyedia *</Label>
-                  <Input
-                    id="edit-provider"
-                    placeholder="DigitalOcean, AWS, dll."
-                    value={editServer.provider}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, provider: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-serverType">Jenis server</Label>
-                  <Select value={editServer.serverType} onValueChange={(value: 'HOSTING' | 'VPS') => setEditServer(prev => ({ ...prev, serverType: value }))}>
-                    <SelectTrigger id="edit-serverType">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="HOSTING">Hosting</SelectItem>
-                      <SelectItem value="VPS">VPS</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-status">Status</Label>
-                  <Select value={editServer.status} onValueChange={(value: 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'MAINTENANCE' | 'CANCELLED') => setEditServer(prev => ({ ...prev, status: value }))}>
-                    <SelectTrigger id="edit-status">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ACTIVE">Aktif</SelectItem>
-                      <SelectItem value="SUSPENDED">Ditangguhkan</SelectItem>
-                      <SelectItem value="EXPIRED">Kedaluwarsa</SelectItem>
-                      <SelectItem value="MAINTENANCE">Pemeliharaan</SelectItem>
-                      <SelectItem value="CANCELLED">Dibatalkan</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-              </div>
-            </div>
-
-            {/* Dates */}
-            <div className="space-y-4">
-              <h3 className="text-lg font-extrabold tracking-[-0.02em]">Tanggal penting</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-createdDate">Tanggal dibuat</Label>
-                  <Input
-                    id="edit-createdDate"
-                    type="date"
-                    value={editServer.createdDate}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, createdDate: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-expiryDate">Tanggal kedaluwarsa</Label>
-                  <Input
-                    id="edit-expiryDate"
-                    type="date"
-                    value={editServer.expiryDate}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, expiryDate: e.target.value }))}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Access Details */}
-            <div className="space-y-4">
-              <h3 className="text-lg font-extrabold tracking-[-0.02em]">Detail akses</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2 sm:col-span-2">
-                  <Label htmlFor="edit-ipAddress">IP VPS atau Hosting</Label>
-                  <Input
-                    id="edit-ipAddress"
-                    inputMode="decimal"
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="mis. 203.0.113.10"
-                    value={editServer.ipAddress}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, ipAddress: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-username">Username</Label>
-                  <Input
-                    id="edit-username"
-                    placeholder="root, admin"
-                    value={editServer.username}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, username: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-password">Kata sandi</Label>
-                  <Input
-                    id="edit-password"
-                    type="password"
-                    placeholder="Masukkan kata sandi server"
-                    value={editServer.password}
-                    onChange={(e) => setEditServer(prev => ({ ...prev, password: e.target.value }))}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Domain Selection */}
-            <div className="space-y-2">
-              <Label>Pasang domain (opsional)</Label>
-              {loadingDomains ? (
-                <div className="flex items-center justify-center py-4">
-                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  <span className="text-sm text-muted">Memuat domain…</span>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="text-sm text-muted">
-                    Pilih domain yang mau dipasang ke server ini:
-                  </div>
-                  <DomainChecklist
-                    domains={editDomainOptions}
-                    selected={selectedDomainsForEdit}
-                    onChange={setSelectedDomainsForEdit}
-                  />
-                  {selectedDomainsForEdit.length > 0 && (
-                    <div className="text-sm text-on-mint">
-                      {selectedDomainsForEdit.length} domain dipilih
-                    </div>
-                  )}
-                  {availableDomains.length === 0 && (!editServer.id || !servers.find(s => s.id === editServer.id)?.domains?.length) && (
-                    <div className="text-sm text-muted py-2">
-                      Belum ada domain yang bisa dipasang
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Notes */}
-            <div className="space-y-2">
-              <Label htmlFor="edit-notes">Catatan</Label>
-              <Textarea
-                id="edit-notes"
-                placeholder="Catatan tambahan soal server ini…"
-                value={editServer.notes}
-                onChange={(e) => setEditServer(prev => ({ ...prev, notes: e.target.value }))}
-                rows={3}
-              />
-            </div>
-
-            {/* Footer */}
-            <div className="flex justify-end space-x-2 pt-4 border-t">
-              <Button 
-                variant="outline" 
-                onClick={() => setShowEditModal(false)}
-                disabled={editingServer}
-              >
-                <X className="w-4 h-4 mr-2" />
-                Batal
-              </Button>
-              <Button 
-                onClick={handleUpdateServer}
-                disabled={editingServer}
-              >
-                {editingServer ? (
-                  <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Memperbarui…
-                  </>
-                ) : (
-                  <>
-                    <Save className="w-4 h-4 mr-2" />
-                    Perbarui server
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <EditServerDialog
+        open={showEditModal}
+        onOpenChange={setShowEditModal}
+        editServer={editServer}
+        setEditServer={setEditServer}
+        selectedDomains={selectedDomainsForEdit}
+        setSelectedDomains={setSelectedDomainsForEdit}
+        servers={servers}
+        availableDomains={availableDomains}
+        loadingDomains={loadingDomains}
+        onUpdated={fetchServers}
+      />
 
       {/* Domains Modal */}
-      <Dialog open={showDomainsModal} onOpenChange={setShowDomainsModal}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Domain terpasang</DialogTitle>
-            <DialogDescription>
-              Domain yang dipasang ke {selectedServerForDomains?.serverName}
-            </DialogDescription>
-          </DialogHeader>
-          
-          <div className="space-y-4">
-            {selectedServerForDomains?.domains && selectedServerForDomains.domains.length > 0 ? (
-              <div className="space-y-3">
-                <div className="text-sm text-muted">
-                  Total: {selectedServerForDomains.domains.length} domain
-                </div>
-                
-                <div className="max-h-96 overflow-y-auto space-y-2">
-                  {selectedServerForDomains.domains.map((domain) => (
-                    <div 
-                      key={domain.id} 
-                      className="flex items-center justify-between p-3 border rounded-2xl hover:bg-cream"
-                    >
-                      <div className="flex-1">
-                        <div className="font-medium text-sm">{domain.domain}</div>
-                        <div className="text-xs text-muted mt-1">
-                          Status: <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium ${
-                            domain.status === 'ACTIVE' ? 'bg-mint text-on-mint' :
-                            domain.status === 'EXPIRED' ? 'bg-rose text-st-no' :
-                            domain.status === 'SUSPENDED' ? 'bg-butter text-st-wait' :
-                            'bg-cream text-ink'
-                          }`}>
-                            {domain.status}
-                          </span>
-                        </div>
-                      </div>
-                      
-                      {domain.expiryDate && (
-                        <div className="text-right text-xs text-muted">
-                          <div>Kedaluwarsa:</div>
-                          <div className="font-medium">
-                            {formatIndonesianDate(domain.expiryDate)}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="text-center py-8">
-                <Globe className="w-12 h-12 text-muted mx-auto mb-3" />
-                <p className="text-muted">Belum ada domain yang dipasang ke server ini</p>
-              </div>
-            )}
-          </div>
-
-          <div className="flex justify-end">
-            <Button variant="outline" onClick={() => setShowDomainsModal(false)}>
-              Tutup
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ServerDomainsDialog
+        open={showDomainsModal}
+        onOpenChange={setShowDomainsModal}
+        server={selectedServerForDomains}
+      />
     </div>
   )
 }

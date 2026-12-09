@@ -33,21 +33,14 @@ export default withAuth(
       if (req.nextUrl.pathname.startsWith('/api/users') && userRole !== 'ADMIN') {
         return NextResponse.json({ error: 'Kamu nggak punya akses untuk ini' }, { status: 403 })
       }
-
-      // Finance and above can view financial data
-      if (req.nextUrl.pathname.includes('price') && userRole === 'STAFF') {
-        // Remove renewal price from response for staff users
-        // This will be handled in the API route
-      }
     }
 
     return null
   },
   {
     callbacks: {
-      authorized: ({ token }) => {
-        return true // Let the middleware function handle the authorization logic
-      },
+      // Let the middleware function above decide
+      authorized: () => true,
     },
   }
 )
@@ -56,11 +49,12 @@ export const config = {
   matcher: [
     /*
      * Match all request paths except for the ones starting with:
-     * - api/auth (NextAuth.js auth API routes)
+     * - api/auth (NextAuth.js auth API routes, including register)
+     * - api/cron (checks its own Cron token or admin session)
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
      */
-    '/((?!api/auth|api/auth/register|_next/static|_next/image|favicon.ico).*)',
+    '/((?!api/auth|api/cron|_next/static|_next/image|favicon.ico).*)',
   ],
 }
