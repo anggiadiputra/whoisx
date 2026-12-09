@@ -63,8 +63,8 @@
         "crons": ["0 1 * * *"]
       },
       "vars": {
-        // Replace with the custom domain once it is attached to the Worker
-        "NEXTAUTH_URL": "https://whoisx.anggiadiputra.workers.dev"
+        // The custom domain attached to this Worker; sign-in and sign-out redirects go here
+        "NEXTAUTH_URL": "https://asset.diurusin.id"
       }
     }
   }
