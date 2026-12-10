@@ -160,6 +160,9 @@ npm run db:migrate:local
 
 ## Production Deployment
 
+Step-by-step guide in Indonesian (first deploy, custom domain, first admin, second deployment, troubleshooting):
+**[DEPLOY.md](DEPLOY.md)**. Quick reference below.
+
 ### Cloudflare Workers
 
 The app runs on Workers through [OpenNext](https://opennext.js.org/cloudflare) with a
