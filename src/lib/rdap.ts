@@ -236,31 +236,3 @@ export async function lookupDomain(domain: string): Promise<LookupResult> {
 
   return { success: false, error: `Semua server RDAP gagal: ${lastError}`, provider: 'all-providers-failed' }
 }
-
-/** Look several domains up, a few at a time */
-export async function batchLookupDomains(
-  domains: string[],
-  onProgress?: (completed: number, total: number) => void
-): Promise<Array<LookupResult & { domain: string }>> {
-  const results: Array<LookupResult & { domain: string }> = []
-  const maxConcurrent = 5
-
-  for (let i = 0; i < domains.length; i += maxConcurrent) {
-    const batch = domains.slice(i, i + maxConcurrent)
-    const settled = await Promise.allSettled(batch.map(domain => lookupDomain(domain)))
-    settled.forEach((result, index) => {
-      const domain = batch[index]
-      results.push(result.status === 'fulfilled'
-        ? { domain, ...result.value }
-        : { domain, success: false, error: result.reason instanceof Error ? result.reason.message : 'Unknown error' })
-    })
-    onProgress?.(Math.min(i + maxConcurrent, domains.length), domains.length)
-  }
-
-  return results
-}
-
-/** Whether cached WHOIS data is still fresh */
-export function isCacheValid(cachedAt: Date, ttlHours = 24): boolean {
-  return Date.now() - cachedAt.getTime() < ttlHours * 60 * 60 * 1000
-}

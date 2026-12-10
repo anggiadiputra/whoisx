@@ -73,10 +73,6 @@ All routes need a signed-in user unless noted. Writes need ADMIN or STAFF; user 
 - `POST /api/domains/[id]/update-whois` - Refresh WHOIS
 - `POST|DELETE /api/domains/[id]/assign-server` - Point a domain at a server, or unassign it
 
-### WHOIS
-- `POST /api/whois` - Single lookup (cached 24 hours)
-- `POST /api/whois/batch` - Up to 100 domains
-
 ### Notifications
 - `GET|PUT /api/settings/whatsapp` - WhatsApp settings (the Fonnte token is write-only)
 - `POST /api/notifications/whatsapp` - Send a test message
@@ -215,19 +211,3 @@ Workers Paid.
 The daily reminder runs from the Cron Trigger in `wrangler.jsonc`. To try it locally, run `npm run preview` and open
 `http://localhost:8787/cdn-cgi/handler/scheduled`, or sign in as an admin and use "Lihat pesan pengingat hari ini" in
 Settings → Notifications.
-
-## Contributing
-
-1. Fork the repository
-2. Create feature branch: `git checkout -b feature-name`
-3. Commit changes: `git commit -am 'Add feature'`
-4. Push to branch: `git push origin feature-name`
-5. Submit pull request
-
-## License
-
-MIT License - see LICENSE file for details
-
-## Support
-
-For issues and feature requests, please use the GitHub issues page.
